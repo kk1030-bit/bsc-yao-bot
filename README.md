@@ -48,7 +48,7 @@
 1. 在 GitHub 建立一個新的 repo，把這個資料夾的檔案全部上傳
 2. repo → **Settings → Secrets and variables → Actions → New repository secret**，新增：
    - `TG_BOT_TOKEN` = 你的 Bot Token
-   - `TG_CHAT_ID` = 頻道 ID
+   - `TG_CHAT_ID` = 頻道 ID（**可以不填**：沒填時 bot 會自動找機器人當管理員的那個頻道。找不到的話，到頻道隨便發一則訊息就行）
 3. repo → **Actions** 分頁 → 啟用 workflow → 選「BSC 妖幣雷達」→ **Run workflow**，勾選「立即發送觀察池日報」
 4. 頻道收到日報就代表部署完成，之後會每 5 分鐘自動掃描
 

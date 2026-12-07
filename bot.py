@@ -97,7 +97,7 @@ def save_state(state):
 
 # ---------------------------------------------------------------- telegram
 def tg_send(text):
-    token, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
+    token, chat = os.environ.get("TG_BOT_TOKEN"), TG["chat"]
     if DRY_RUN or not token or not chat:
         print("\n----- [TG] -----\n" + text + "\n----------------", flush=True)
         return
@@ -123,17 +123,55 @@ def tg_send(text):
 
 
 TG_STATS = {"sent": 0, "errors": []}
+TG = {"chat": os.environ.get("TG_CHAT_ID") or "", "auto": False, "found": 0}
+
+
+def resolve_chat():
+    """沒設定 TG_CHAT_ID 時，從機器人收到的更新裡找它所在的頻道，找到後記在狀態檔。"""
+    token = os.environ.get("TG_BOT_TOKEN")
+    if TG["chat"] or not token:
+        return
+    state = load_json(STATE_FILE, {})
+    if state.get("tg_chat"):
+        TG.update(chat=state["tg_chat"], auto=True)
+        return
+    try:
+        url = f"https://api.telegram.org/bot{token}/getUpdates"
+        with urllib.request.urlopen(url, timeout=25) as r:
+            updates = json.load(r).get("result", [])
+    except Exception as e:  # noqa: BLE001  （不印網址，避免帶出 token）
+        TG_STATS["errors"].append(f"getUpdates {type(e).__name__} {getattr(e, 'code', '')}")
+        return
+    rank = {"channel": 0, "supergroup": 1, "group": 1, "private": 2}
+    chats = {}
+    for u in updates:
+        for key in ("my_chat_member", "channel_post", "edited_channel_post", "message"):
+            c = (u.get(key) or {}).get("chat")
+            if c and c.get("type") in rank:
+                chats[c["id"]] = c
+    TG["found"] = len(chats)
+    if chats:
+        best = min(chats.values(), key=lambda c: rank[c["type"]])
+        TG.update(chat=str(best["id"]), auto=True)
+        state["tg_chat"] = TG["chat"]
+        save_state(state)
 
 
 def gh_annotate():
     """在 GitHub Actions 裡把發送結果寫成註記，並在 Telegram 設定有問題時讓這次執行失敗。"""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return 0
-    if not os.environ.get("TG_BOT_TOKEN") or not os.environ.get("TG_CHAT_ID"):
+    diag = os.environ.get("TG_DIAG", "")
+    if not os.environ.get("TG_BOT_TOKEN"):
         # 只發警告不算失敗，免得每 5 分鐘寄一封失敗通知信
-        diag = os.environ.get("TG_DIAG", "")
-        print(f"::warning title=Telegram::TG_BOT_TOKEN 或 TG_CHAT_ID 沒設定，訊息沒有發出（{diag}）", flush=True)
+        print(f"::warning title=Telegram::TG_BOT_TOKEN 沒設定，訊息沒有發出（{diag}）", flush=True)
         return 0
+    if not TG["chat"] and not TG_STATS["errors"]:
+        print("::warning title=Telegram::Token 有讀到，但找不到頻道：請把機器人加成頻道管理員，"
+              "再到頻道隨便發一則訊息（或設定 TG_CHAT_ID）", flush=True)
+        return 0
+    if TG["auto"] and not TG_STATS["errors"]:
+        print("::notice title=Telegram::沒設定 TG_CHAT_ID，已自動使用機器人所在的頻道", flush=True)
     if TG_STATS["errors"]:
         errs = "; ".join(sorted(set(TG_STATS["errors"])))
         print(f"::error title=Telegram::成功 {TG_STATS['sent']} 則，失敗 {len(TG_STATS['errors'])} 則：{errs}", flush=True)
@@ -534,6 +572,7 @@ def main():
     ap.add_argument("--digest-now", action="store_true")
     a = ap.parse_args()
     DRY_RUN = a.dry_run
+    resolve_chat()
     if a.test_telegram:
         tg_send("✅ BSC 妖幣雷達連線成功")
         log("Telegram:", TG_STATS)
