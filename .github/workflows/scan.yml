@@ -2,7 +2,7 @@ name: BSC 妖幣雷達
 
 on:
   schedule:
-    - cron: "*/5 * * * *"   # 每 5 分鐘（GitHub 尖峰時段可能延遲幾分鐘）
+    - cron: "*/5 * * * *"   
   push:
     branches: [main]
   # 手動執行：Actions 分頁 → BSC 妖幣雷達 → Run workflow
