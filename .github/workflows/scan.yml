@@ -3,6 +3,9 @@ name: BSC 妖幣雷達
 on:
   schedule:
     - cron: "*/5 * * * *"   # 每 5 分鐘（GitHub 尖峰時段可能延遲幾分鐘）
+  push:
+    branches: [main]
+    paths: ["bot.py", "config.json", ".github/workflows/scan.yml"]
   workflow_dispatch:
     inputs:
       digest_now:
