@@ -56,7 +56,14 @@
 > - **公開 repo**：GitHub Actions 完全免費、不限分鐘數。Token 存在 Secrets 裡不會外洩，但程式碼和門檻參數別人看得到。
 > - **私人 repo**：每月只有 2000 分鐘免費額度，每 5 分鐘跑一次大約 8600 分鐘/月，會超額。用私人 repo 的話，把 `scan.yml` 的 cron 改成 `*/30 * * * *`（每 30 分鐘），或改用下面的 VPS 方案。
 
-> GitHub 的排程在尖峰時段可能延遲 5–15 分鐘。另外，repo 連續 60 天沒有新 commit 時，GitHub 會暫停排程並寄信通知，到 Actions 頁面點一下就能重新啟用。
+> **GitHub 自己的排程不可靠**（實測新 repo 超過一個半小時都沒跑過），所以改用 cron-job.org 每 5 分鐘呼叫 GitHub 觸發掃描，GitHub 排程只留每小時一次當備援。
+>
+> cron-job.org 設定：
+> - URL：`https://api.github.com/repos/<你的帳號>/bsc-yao-bot/actions/workflows/scan.yml/dispatches`
+> - 每 5 分鐘、方法 POST、Body：`{"ref":"main"}`
+> - Headers：`Authorization: Bearer <GitHub fine-grained token>`、`Accept: application/vnd.github+json`、`Content-Type: application/json`
+> - Token 只開這個 repo 的 **Actions: Read and write** 權限
+> - 成功時回應碼是 204
 
 ### 3.（選用）VPS 方案：更即時
 如果有一台非美國地區的 VPS（新加坡、東京等），可以每 2 分鐘掃一次：

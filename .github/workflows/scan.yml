@@ -1,11 +1,13 @@
 name: BSC 妖幣雷達
 
 on:
+  # 主要由 cron-job.org 每 5 分鐘呼叫 workflow_dispatch 觸發（GitHub 自己的排程不穩，常延遲或不跑）
+  # 這裡的每小時排程只當備援
   schedule:
-    - cron: "*/5 * * * *"   
+    - cron: "23 * * * *"
   push:
     branches: [main]
-  # 手動執行：Actions 分頁 → BSC 妖幣雷達 → Run workflow
+  # 手動執行：Actions 分頁 → BSC 妖幣雷達 → Run workflow；cron-job.org 也是呼叫這個
   workflow_dispatch:
     inputs:
       digest_now:
