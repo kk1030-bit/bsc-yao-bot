@@ -16,6 +16,7 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -104,11 +105,39 @@ def tg_send(text):
         body = urllib.parse.urlencode(
             {"chat_id": chat, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": "true"}
         ).encode()
+        # 自己發請求而不用 http_json：錯誤訊息裡絕不能帶出含 token 的網址
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body)
         try:
-            http_json(f"https://api.telegram.org/bot{token}/sendMessage", data=body)
+            with urllib.request.urlopen(req, timeout=25) as r:
+                json.load(r)
+            TG_STATS["sent"] += 1
+        except urllib.error.HTTPError as e:
+            try:
+                desc = json.load(e).get("description", "")
+            except ValueError:
+                desc = ""
+            TG_STATS["errors"].append(f"HTTP {e.code} {desc}")
         except Exception as e:  # noqa: BLE001
-            log("Telegram 發送失敗:", e)
+            TG_STATS["errors"].append(type(e).__name__)
         time.sleep(1)
+
+
+TG_STATS = {"sent": 0, "errors": []}
+
+
+def gh_annotate():
+    """在 GitHub Actions 裡把發送結果寫成註記，並在 Telegram 設定有問題時讓這次執行失敗。"""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return 0
+    if not os.environ.get("TG_BOT_TOKEN") or not os.environ.get("TG_CHAT_ID"):
+        print("::error title=Telegram::TG_BOT_TOKEN 或 TG_CHAT_ID 沒設定，訊息沒有發出", flush=True)
+        return 1
+    if TG_STATS["errors"]:
+        errs = "; ".join(sorted(set(TG_STATS["errors"])))
+        print(f"::error title=Telegram::成功 {TG_STATS['sent']} 則，失敗 {len(TG_STATS['errors'])} 則：{errs}", flush=True)
+        return 1
+    print(f"::notice title=Telegram::成功發送 {TG_STATS['sent']} 則", flush=True)
+    return 0
 
 
 def split_msg(text, limit=3800):
@@ -505,15 +534,20 @@ def main():
     DRY_RUN = a.dry_run
     if a.test_telegram:
         tg_send("✅ BSC 妖幣雷達連線成功")
-        return
+        log("Telegram:", TG_STATS)
+        return gh_annotate()
     if a.loop:
         while True:
             try:
                 scan()
             except Exception as e:  # noqa: BLE001
                 log("掃描失敗:", e)
+            if TG_STATS["errors"]:
+                log("Telegram 發送失敗:", TG_STATS["errors"])
+                TG_STATS["errors"].clear()
             time.sleep(a.loop)
     scan(force_digest=a.digest_now)
+    return gh_annotate()
 
 
 if __name__ == "__main__":

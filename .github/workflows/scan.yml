@@ -40,7 +40,8 @@ jobs:
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-        run: python bot.py --once ${{ inputs.digest_now && '--digest-now' || '' }}
+        # push（改程式或參數）時也附一份日報，方便確認設定生效
+        run: python bot.py --once ${{ (inputs.digest_now || github.event_name == 'push') && '--digest-now' || '' }}
 
       - name: 保存狀態
         if: always()
