@@ -130,8 +130,9 @@ def gh_annotate():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return 0
     if not os.environ.get("TG_BOT_TOKEN") or not os.environ.get("TG_CHAT_ID"):
-        print("::error title=Telegram::TG_BOT_TOKEN 或 TG_CHAT_ID 沒設定，訊息沒有發出", flush=True)
-        return 1
+        # 只發警告不算失敗，免得每 5 分鐘寄一封失敗通知信
+        print("::warning title=Telegram::TG_BOT_TOKEN 或 TG_CHAT_ID 沒設定，訊息沒有發出", flush=True)
+        return 0
     if TG_STATS["errors"]:
         errs = "; ".join(sorted(set(TG_STATS["errors"])))
         print(f"::error title=Telegram::成功 {TG_STATS['sent']} 則，失敗 {len(TG_STATS['errors'])} 則：{errs}", flush=True)
