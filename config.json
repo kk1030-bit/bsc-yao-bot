@@ -1,0 +1,40 @@
+{
+  "timezone_offset_hours": 8,
+
+  "pool_541": {
+    "fdv_min": 25000000,
+    "fdv_max": 200000000,
+    "price_sanity_tolerance": 0.15
+  },
+
+  "bonus_541": {
+    "fdv_ath_max": 1000000000,
+    "bottom_min_drawdown_from_ath": 0.60,
+    "bottom_days": 30,
+    "bottom_max_range": 1.8
+  },
+
+  "signal_541": {
+    "new_high_days": 30,
+    "breakout_lookback_hours": 72,
+    "base_max_range": 1.8,
+    "pump_min": 0.25,
+    "pullback_min": 0.10,
+    "pullback_max": 0.45,
+    "min_bonus_score": 0
+  },
+
+  "crash_525": {
+    "btc_drawdown_trigger": 0.05,
+    "alt_median_24h_trigger": -0.08,
+    "active_hours": 24,
+    "resilient_max_drop": -0.05,
+    "dump_min": 0.20,
+    "recover_hours": 4,
+    "recover_fraction": 0.25,
+    "rebound_requires_market_crash": true
+  },
+
+  "digest_hour_local": 9,
+  "alert_cooldown_hours": 24
+}

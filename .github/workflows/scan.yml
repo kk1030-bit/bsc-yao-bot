@@ -1,0 +1,47 @@
+name: BSC 妖幣雷達
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # 每 5 分鐘（GitHub 尖峰時段可能延遲幾分鐘）
+  workflow_dispatch:
+    inputs:
+      digest_now:
+        description: "立即發送觀察池日報"
+        type: boolean
+        default: false
+
+concurrency:
+  group: scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 去重記錄 / ATH 快取存在 Actions cache，避免重複推送
+      - name: 讀取狀態
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: 掃描
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python bot.py --once ${{ inputs.digest_now && '--digest-now' || '' }}
+
+      - name: 保存狀態
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: state-${{ github.run_id }}
