@@ -26,8 +26,9 @@
 
   "crash_525": {
     "btc_drawdown_trigger": 0.05,
-    "alt_median_24h_trigger": -0.08,
-    "active_hours": 24,
+    "alt_median_with_btc": -0.05,
+    "alt_median_24h_trigger": -0.10,
+    "active_hours": 12,
     "resilient_max_drop": -0.05,
     "dump_min": 0.20,
     "recover_hours": 4,

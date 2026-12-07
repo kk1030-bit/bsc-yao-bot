@@ -520,15 +520,15 @@ def run_541(pool, state, cfg, now, now_ms):
 def market_state(alt_median, state, cfg, now_ms):
     c = cfg["crash_525"]
     btc = fut_klines("BTCUSDT", "1h", 25)
-    peak_i, dd = 0, 0.0
-    for i in range(len(btc)):
-        pi = max(range(0, i + 1), key=lambda j: btc[j][2])
-        d = 1 - btc[i][3] / btc[pi][2]
-        if d > dd:
-            dd, peak_i = d, pi
-    # BTC 從 24h 高點回撤夠深且山寨普跌，或山寨中位數直接大跌，才算「市場急劇下跌」
-    triggered = (dd >= c["btc_drawdown_trigger"] and alt_median < 0) or alt_median <= c["alt_median_24h_trigger"]
-    crash = state.setdefault("crash", {})
+    peak_i = max(range(len(btc)), key=lambda j: btc[j][2])
+    # 看「現在」離 24h 高點多遠，而不是 24h 內曾經跌多深（跌完已經漲回來就不算急跌中）
+    dd = 1 - btc[-1][4] / btc[peak_i][2]
+    # 「市場急劇下跌」：BTC 現在比 24h 高點低 5% 以上「而且」一半的山寨 24h 跌超過 5%；或一半的山寨跌超過 10%
+    triggered = (dd >= c["btc_drawdown_trigger"] and alt_median <= c["alt_median_with_btc"]) \
+        or alt_median <= c["alt_median_24h_trigger"]
+    # 換新的急跌定義後改用新欄位：舊規則誤判的「急跌中」狀態直接作廢，不會再補發名單
+    state.pop("crash", None)
+    crash = state.setdefault("crash_v2", {})
     if triggered:
         if not crash.get("active"):
             crash.update(active=True, since=now_ms, ref_ms=btc[peak_i][0], id=str(now_ms))
@@ -539,7 +539,7 @@ def market_state(alt_median, state, cfg, now_ms):
         crash["last_trigger"] = now_ms
     elif crash.get("active") and now_ms - crash.get("last_trigger", 0) > c["active_hours"] * HOUR:
         crash["active"] = False
-        tg_send("✅ <b>大盤急跌警報解除</b>\n已經 24 小時沒有再急跌，525 金鐘罩暫停篩選。")
+        tg_send(f"✅ <b>大盤急跌警報解除</b>\n已經 {c['active_hours']} 小時沒有再急跌，525 金鐘罩暫停篩選。")
     return crash, dd
 
 
@@ -571,7 +571,9 @@ def run_525(universe, alt_median, state, cfg, now_ms):
     active = crash.get("active")
 
     # 坚挺系：急跌期間，從 BTC 高點時刻到現在，逆勢上漲或跌幅不超過 -5%
-    if active:
+    if active and not crash.get("res_sent"):
+        # 每次急跌只發一次名單（以前會在每輪有新幣擠進名單時一直補發）
+        crash["res_sent"] = True
         ref = crash["ref_ms"]
 
         def work(t):
@@ -586,7 +588,7 @@ def run_525(universe, alt_median, state, cfg, now_ms):
         with ThreadPoolExecutor(6) as ex:
             res = [(t, ch) for t, ch in ex.map(work, universe) if ch is not None]
         strong = sorted([x for x in res if x[1] >= c["resilient_max_drop"]], key=lambda x: -x[1])
-        new = [x for x in strong if should_send(state, f'res:{crash["id"]}:{x[0]["symbol"]}', now_ms, cfg, hours=c["active_hours"])]
+        new = strong
         if new:
             def row(t, ch):
                 return (f'・<a href="https://www.binance.com/zh-TC/futures/{t["fut"]}">${t["symbol"]}</a> '

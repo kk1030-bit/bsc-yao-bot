@@ -7,7 +7,7 @@ on:
   # 備援：萬一接力斷掉，每 6 小時嘗試重新接上
   schedule:
     - cron: "23 */6 * * *"
-  # 改程式或參數時：立刻掃一次並附日報，再接上接力
+  # 改程式或參數時：先試跑一次確認沒壞（不發訊息），再換上新版接力
   push:
     branches: [main]
   # 手動執行：Actions 分頁 → BSC 妖幣雷達 → Run workflow
@@ -63,13 +63,14 @@ jobs:
           DIGEST: ${{ inputs.digest_now && '--digest-now' || '' }}
         run: |
           if [ "$EVENT" = push ]; then
-            python bot.py --once --digest-now
+            python bot.py --once --dry-run   # 只檢查新版能不能跑，不發 Telegram，避免重複通知
           else
             python bot.py --loop 120 --max-runtime 19800 $DIGEST   # 5.5 小時
           fi
 
       - name: 保存狀態
-        if: always()
+        # push 的試跑不存狀態，免得蓋掉正在跑那一輪的去重記錄
+        if: always() && github.event_name != 'push'
         uses: actions/cache/save@v5
         with:
           path: state
