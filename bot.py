@@ -127,7 +127,7 @@ TG = {"chat": os.environ.get("TG_CHAT_ID") or "", "auto": False, "found": 0}
 
 
 def resolve_chat():
-    """沒設定 TG_CHAT_ID 時，從機器人收到的更新裡找它所在的頻道，找到後記在狀態檔。"""
+    """沒設定 TG_CHAT_ID 時，從機器人收到的更新裡找要發送的對象（優先私訊機器人的人），找到後記在狀態檔。"""
     token = os.environ.get("TG_BOT_TOKEN")
     if TG["chat"] or not token:
         return
@@ -136,13 +136,18 @@ def resolve_chat():
         TG.update(chat=state["tg_chat"], auto=True)
         return
     try:
+        # getMe 只為了回報這個 Token 是哪個機器人帳號（帳號名稱不是機密）
+        with urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getMe", timeout=25) as r:
+            TG["bot_username"] = json.load(r).get("result", {}).get("username", "")
         url = f"https://api.telegram.org/bot{token}/getUpdates"
         with urllib.request.urlopen(url, timeout=25) as r:
             updates = json.load(r).get("result", [])
+        TG["updates"] = len(updates)
     except Exception as e:  # noqa: BLE001  （不印網址，避免帶出 token）
-        TG_STATS["errors"].append(f"getUpdates {type(e).__name__} {getattr(e, 'code', '')}")
+        TG_STATS["errors"].append(f"getMe/getUpdates {type(e).__name__} {getattr(e, 'code', '')}")
         return
-    rank = {"channel": 0, "supergroup": 1, "group": 1, "private": 2}
+    # 你要的是機器人的私訊對話，所以私訊優先，其次頻道、群組
+    rank = {"private": 0, "channel": 1, "supergroup": 2, "group": 2}
     chats = {}
     for u in updates:
         for key in ("my_chat_member", "channel_post", "edited_channel_post", "message"):
@@ -167,11 +172,12 @@ def gh_annotate():
         print(f"::warning title=Telegram::TG_BOT_TOKEN 沒設定，訊息沒有發出（{diag}）", flush=True)
         return 0
     if not TG["chat"] and not TG_STATS["errors"]:
-        print("::warning title=Telegram::Token 有讀到，但找不到頻道：請把機器人加成頻道管理員，"
-              "再到頻道隨便發一則訊息（或設定 TG_CHAT_ID）", flush=True)
+        print(f"::warning title=Telegram::Token 屬於 @{TG.get('bot_username', '?')}，"
+              f"但它最近 24 小時只收到 {TG.get('updates', 0)} 則訊息，找不到發送對象："
+              "請在 Telegram 私訊這個機器人傳 /start", flush=True)
         return 0
     if TG["auto"] and not TG_STATS["errors"]:
-        print("::notice title=Telegram::沒設定 TG_CHAT_ID，已自動使用機器人所在的頻道", flush=True)
+        print("::notice title=Telegram::沒設定 TG_CHAT_ID，已自動找到發送對象（機器人私訊）", flush=True)
     if TG_STATS["errors"]:
         errs = "; ".join(sorted(set(TG_STATS["errors"])))
         print(f"::error title=Telegram::成功 {TG_STATS['sent']} 則，失敗 {len(TG_STATS['errors'])} 則：{errs}", flush=True)
