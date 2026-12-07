@@ -131,7 +131,8 @@ def gh_annotate():
         return 0
     if not os.environ.get("TG_BOT_TOKEN") or not os.environ.get("TG_CHAT_ID"):
         # 只發警告不算失敗，免得每 5 分鐘寄一封失敗通知信
-        print("::warning title=Telegram::TG_BOT_TOKEN 或 TG_CHAT_ID 沒設定，訊息沒有發出", flush=True)
+        diag = os.environ.get("TG_DIAG", "")
+        print(f"::warning title=Telegram::TG_BOT_TOKEN 或 TG_CHAT_ID 沒設定，訊息沒有發出（{diag}）", flush=True)
         return 0
     if TG_STATS["errors"]:
         errs = "; ".join(sorted(set(TG_STATS["errors"])))

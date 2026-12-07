@@ -40,6 +40,12 @@ jobs:
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          # 只回報有沒有設定（true/false），不含任何值；用來抓「填到 Variables 分頁」這類錯誤
+          TG_DIAG: >-
+            secret.TG_BOT_TOKEN=${{ secrets.TG_BOT_TOKEN != '' }}
+            secret.TG_CHAT_ID=${{ secrets.TG_CHAT_ID != '' }}
+            var.TG_BOT_TOKEN=${{ vars.TG_BOT_TOKEN != '' }}
+            var.TG_CHAT_ID=${{ vars.TG_CHAT_ID != '' }}
         # push（改程式或參數）時也附一份日報，方便確認設定生效
         run: python bot.py --once ${{ (inputs.digest_now || github.event_name == 'push') && '--digest-now' || '' }}
 
