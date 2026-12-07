@@ -18,10 +18,10 @@ on:
         type: boolean
         default: false
 
-# 同一時間最多一輪在跑、一輪在排隊，多出來的會自動取消，不會變成好幾條接力
+# 同一時間只跑一輪：新的一輪啟動時取消舊的，所以改了程式會立刻換成新版，也不會變成好幾條接力
 concurrency:
   group: ${{ github.event_name == 'push' && 'scan-once' || 'scan-loop' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read

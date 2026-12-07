@@ -12,6 +12,7 @@
 """
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -67,16 +68,33 @@ def fnum(x, default=0.0):
         return default
 
 
-def money(x):
-    if x >= 1e9:
-        return f"${x/1e9:.2f}B"
-    if x >= 1e6:
-        return f"${x/1e6:.1f}M"
-    return f"${x/1e3:.0f}K"
-
-
 def pct(x):
-    return f"{x*100:+.1f}%"
+    v = round(x * 100, 1)
+    return "0.0%" if v == 0 else f"{v:+.1f}%"
+
+
+def usd(x):
+    """中文金額：1.07 億美元、7,210 萬美元。"""
+    if x >= 1e8:
+        return f"{x/1e8:.2f}".rstrip("0").rstrip(".") + " 億美元"
+    if x >= 1e4:
+        return f"{x/1e4:,.0f} 萬美元"
+    return f"{x:,.0f} 美元"
+
+
+def px(p):
+    """價格：保留 4 位有效數字，不用科學記號（0.00001234 而不是 1.234e-05）。"""
+    if not p:
+        return "$0"
+    digits = max(2, 3 - int(math.floor(math.log10(abs(p)))))
+    txt = f"{p:.{digits}f}"
+    if "." in txt:
+        txt = txt.rstrip("0").rstrip(".")
+    return "$" + txt
+
+
+def minutes_txt(m):
+    return f"{m} 分鐘" if m < 60 else f"{m // 60} 小時 {m % 60} 分鐘"
 
 
 def load_json(path, default):
@@ -202,7 +220,7 @@ def split_msg(text, limit=3800):
 def links(t):
     fut = t["fut"]
     return (
-        f'<a href="https://www.binance.com/zh-TC/futures/{fut}">合約</a> · '
+        f'🔗 <a href="https://www.binance.com/zh-TC/futures/{fut}">幣安合約</a> · '
         f'<a href="https://dexscreener.com/bsc/{t["contract"]}">DexScreener</a> · '
         f'<a href="https://gmgn.ai/bsc/token/{t["contract"]}">GMGN</a>'
     )
@@ -310,17 +328,17 @@ def ath_info(t, state, today):
 def bonus_541(t, ath, cfg, now):
     b = cfg["bonus_541"]
     items = []
-    items.append(("沒上韓所", not t["korea"]))
+    items.append(("沒上韓國交易所（Upbit / Bithumb）", not t["korea"]))
     ath_price = ath["ath"] if ath else 0
     dd = 1 - t["price"] / ath_price if ath_price else 0
     days = ath["daily"][-(b["bottom_days"] + 3):-3] if ath else []
     rng = max(r[1] for r in days) / max(min(r[2] for r in days), 1e-18) if days else 99
-    items.append(("底部調整很久", dd >= b["bottom_min_drawdown_from_ath"] and rng <= b["bottom_max_range"]))
+    items.append(("底部盤整夠久（離歷史高點跌超過 60%，盤整期間振幅不大）", dd >= b["bottom_min_drawdown_from_ath"] and rng <= b["bottom_max_range"]))
     launch_ms = min(x for x in (t["listing_ms"], ath["first_ms"] if ath else 0) if x) if (t["listing_ms"] or ath) else 0
     launch_year = datetime.fromtimestamp(launch_ms / 1000, timezone.utc).year if launch_ms else 0
-    items.append((f"去年發的幣({launch_year})", launch_year == now.year - 1))
+    items.append((f"去年發的幣（{launch_year} 年上線）", launch_year == now.year - 1))
     fdv_ath = t["fdv"] * ath_price / t["price"] if ath_price else 0
-    items.append((f"FDV 歷史高 {money(fdv_ath)} ≤ {money(b['fdv_ath_max'])}", 0 < fdv_ath <= b["fdv_ath_max"]))
+    items.append((f"歷史最高 FDV 沒超過 {usd(b['fdv_ath_max'])}（最高約 {usd(fdv_ath)}）", 0 < fdv_ath <= b["fdv_ath_max"]))
     return items, dd, fdv_ath
 
 
@@ -382,7 +400,7 @@ def run_541(pool, state, cfg, now, now_ms):
         # 有突破信號時，「底部調整很久」改看突破前那段底部，而不是已經拉起來的今天
         if sig and sig["is_base"] and ath and ath["ath"]:
             base_dd = 1 - (sig["base_hi"] / t["mult"]) / ath["ath"]
-            items[1] = ("底部調整很久", base_dd >= cfg["bonus_541"]["bottom_min_drawdown_from_ath"])
+            items[1] = ("底部盤整夠久（離歷史高點跌超過 60%，盤整期間振幅不大）", base_dd >= cfg["bonus_541"]["bottom_min_drawdown_from_ath"])
         t["bonus"] = items
         t["score"] = sum(1 for _, ok in items if ok)
         t["dd"] = dd
@@ -392,20 +410,29 @@ def run_541(pool, state, cfg, now, now_ms):
             continue
         # 同一波拉升只推一次：每個幣在 breakout_lookback_hours 內只發一次新高、一次回調
         ev, cd = t["symbol"], s["breakout_lookback_hours"]
-        bonus_txt = "\n".join(f'{"✅" if ok else "▫️"} {name}' for name, ok in items)
-        head = (
-            f'<b>${t["symbol"]}</b> ({t["name"]})  加分 {t["score"]}/4\n'
-            f'現價 {t["price"]:.6g} · FDV {money(t["fdv"])} · 24h {pct(t["chg24"])}\n'
-            f'底部振幅 {sig["base_range"]:.2f}x · 拉升 {pct(sig["pump"])} · 距 ATH {pct(-dd)}\n'
+        m = t["mult"]
+        bonus_txt = f"⭐ 加分項 {t['score']}/4\n" + "\n".join(f'{"✅" if ok else "❌"} {name}' for name, ok in items)
+        facts = (
+            f'・FDV（完全稀釋市值）：{usd(t["fdv"])}\n'
+            f'・比歷史最高價低 {dd*100:.0f}%\n'
         )
+        tail = f'\n\n{bonus_txt}\n\n{links(t)}\n合約地址：<code>{t["contract"]}</code>'
         new_bo = should_send(state, "bo:" + ev, now_ms, cfg, hours=cd)
         if new_bo and not sig["is_pullback"]:
-            tg_send(f"🎯 <b>541 異動：創 30 日新高</b>\n{head}{bonus_txt}\n{links(t)}\n"
-                    f'<code>{t["contract"]}</code>\n⏳ 等回調再看')
+            tg_send(
+                f'🎯 <b>541 突破提醒：${t["symbol"]}</b>\n'
+                f'發生什麼：這個幣原本在底部盤整，剛剛急拉 {pct(sig["pump"])}，創下 30 天新高。\n'
+                f'怎麼看：<b>先不要追高。</b>541 要等它回落 {cfg["signal_541"]["pullback_min"]*100:.0f}%～'
+                f'{cfg["signal_541"]["pullback_max"]*100:.0f}%，到時我會再發「進場訊號」。\n\n'
+                f'📊 現況\n・現價：{px(t["price"])}（24 小時 {pct(t["chg24"])}）\n{facts}'.rstrip() + tail)
         if sig["is_pullback"] and should_send(state, "pb:" + ev, now_ms, cfg, hours=cd):
-            tg_send(f"🔥 <b>541 信號：突破後回調</b>\n{head}"
-                    f'高點 {sig["peak"]:.6g} → 現價回調 {pct(-sig["pullback"])}（底部上緣 {sig["base_hi"]:.6g}）\n'
-                    f"{bonus_txt}\n{links(t)}\n<code>{t['contract']}</code>")
+            tg_send(
+                f'🔥 <b>541 進場訊號：${t["symbol"]}</b>\n'
+                f'發生什麼：它先從底部急拉創 30 天新高，現在從高點回落了 {sig["pullback"]*100:.0f}%，'
+                f'正好是 541 說的「底部 → 急拉創新高 → 回調」。\n'
+                f'怎麼看：這是 541 法則的觀察進場點，可以開始研究要不要進。\n\n'
+                f'📊 現況\n・現價：{px(t["price"])}（這波最高 {px(sig["peak"] / m)}）\n'
+                f'・拉升前的底部區間最高到 {px(sig["base_hi"] / m)}\n{facts}'.rstrip() + tail)
     return results
 
 
@@ -425,12 +452,14 @@ def market_state(alt_median, state, cfg, now_ms):
     if triggered:
         if not crash.get("active"):
             crash.update(active=True, since=now_ms, ref_ms=btc[peak_i][0], id=str(now_ms))
-            tg_send(f"🚨 <b>市場急跌模式啟動</b>\nBTC 24h 內最大回撤 {pct(-dd)} · 山寨中位數 24h {pct(alt_median)}\n"
-                    "開始用 525 金鐘罩篩強莊幣")
+            tg_send(f"🚨 <b>大盤急跌警報</b>\n"
+                    f"發生什麼：BTC 在 24 小時內從高點跌了 {dd*100:.1f}%，山寨幣也普遍在跌"
+                    f"（一半的山寨 24 小時跌超過 {abs(alt_median)*100:.1f}%）。\n"
+                    "接下來：我會用 525 金鐘罩找出跌勢中特別強的幣（堅挺系、反彈系），找到就通知你。")
         crash["last_trigger"] = now_ms
     elif crash.get("active") and now_ms - crash.get("last_trigger", 0) > c["active_hours"] * HOUR:
         crash["active"] = False
-        tg_send("✅ 市場急跌模式結束")
+        tg_send("✅ <b>大盤急跌警報解除</b>\n已經 24 小時沒有再急跌，525 金鐘罩暫停篩選。")
     return crash, dd
 
 
@@ -479,10 +508,21 @@ def run_525(universe, alt_median, state, cfg, now_ms):
         strong = sorted([x for x in res if x[1] >= c["resilient_max_drop"]], key=lambda x: -x[1])
         new = [x for x in strong if should_send(state, f'res:{crash["id"]}:{x[0]["symbol"]}', now_ms, cfg, hours=c["active_hours"])]
         if new:
-            lines = [f'{"🟢" if ch >= 0 else "🟡"} <b>${t["symbol"]}</b> {pct(ch)} · FDV {money(t["fdv"])} · '
-                     f'<a href="https://www.binance.com/zh-TC/futures/{t["fut"]}">合約</a>' for t, ch in new]
-            tg_send("🛡️ <b>525 坚挺系</b>（急跌中逆勢或跌幅 ≤ 5%）\n"
-                    f"BTC 回撤 {pct(-btc_dd)}，以下幣種自 BTC 高點起算：\n" + "\n".join(lines))
+            def row(t, ch):
+                return (f'・<a href="https://www.binance.com/zh-TC/futures/{t["fut"]}">${t["symbol"]}</a> '
+                        f'{pct(ch)}（FDV {usd(t["fdv"])}）')
+            up = [row(t, ch) for t, ch in new if ch >= 0]
+            flat = [row(t, ch) for t, ch in new if ch < 0]
+            limit = 10
+            parts = [f"🛡️ <b>525 堅挺系：大盤急跌中的抗跌幣</b>\n"
+                     f"發生什麼：BTC 從高點跌了 {btc_dd*100:.1f}%，同一段時間下面這些幣卻上漲、或跌不到 "
+                     f"{abs(c['resilient_max_drop'])*100:.0f}%。\n怎麼看：跌勢中撐得住，可能有主力在護盤，"
+                     "是 525 說的「強莊幣」候選。"]
+            if up:
+                parts.append("🟢 逆勢上漲\n" + "\n".join(up[:limit]) + (f"\n（另有 {len(up)-limit} 個沒列出）" if len(up) > limit else ""))
+            if flat:
+                parts.append("🟡 小跌但撐住\n" + "\n".join(flat[:limit]) + (f"\n（另有 {len(flat)-limit} 個沒列出）" if len(flat) > limit else ""))
+            tg_send("\n\n".join(parts))
 
     # 反弹系
     if active or not c["rebound_requires_market_crash"]:
@@ -496,11 +536,15 @@ def run_525(universe, alt_median, state, cfg, now_ms):
         with ThreadPoolExecutor(6) as ex:
             for t, r in ex.map(work5, universe):
                 if r and should_send(state, f'reb:{t["symbol"]}:{r["low_ms"]}', now_ms, cfg):
+                    m = t["mult"]
                     tg_send(
-                        f'🚀 <b>525 反弹系 ${t["symbol"]}</b>\n'
-                        f'暴跌 {pct(r["drop"])}（{r["p0"]:.6g} → {r["low"]:.6g}）\n'
-                        f'{r["rec_min"]} 分鐘內收復到 {pct(r["rec_px"]/r["p0"]-1)}（門檻 {pct(r["drop"]*c["recover_fraction"])}）\n'
-                        f'目前 {pct(r["now_dd"])} · FDV {money(t["fdv"])}\n{links(t)}'
+                        f'🚀 <b>525 反彈系：${t["symbol"]} 暴跌後快速拉回</b>\n'
+                        f'發生什麼：它從 {px(r["p0"] / m)} 暴跌到 {px(r["low"] / m)}（{pct(r["drop"])}），'
+                        f'只花 {minutes_txt(r["rec_min"])}就把跌幅收回到只剩 {pct(r["rec_px"] / r["p0"] - 1)}。\n'
+                        f'怎麼看：525 規則是「暴跌後 {c["recover_hours"]:g} 小時內，跌幅要縮小到原本的 '
+                        f'{c["recover_fraction"]*100:.0f}% 以內」（例：跌 40% 要拉回到 -10% 以內；這次門檻是 '
+                        f'{pct(r["drop"] * c["recover_fraction"])}），它做到了，代表有買盤在接。\n\n'
+                        f'📊 現況\n・現在比暴跌前：{pct(r["now_dd"])}\n・FDV（完全稀釋市值）：{usd(t["fdv"])}\n\n{links(t)}'
                     )
 
 
@@ -523,19 +567,29 @@ def digest(pool_results, state, cfg, now, force=False):
     rows = sorted((t for t, _, _ in pool_results), key=lambda t: (-t.get("score", 0), t["fdv"]))
     prev = set(state.get("pool", []))
     cur = {t["symbol"] for t in rows}
-    lines = []
+    p = cfg["pool_541"]
+    active, top = [], []
     for t in rows:
         sig = t.get("sig")
-        tag = ""
         if sig and sig["is_base"] and sig["is_pump"]:
-            tag = " 🔥回調中" if sig["is_pullback"] else " 🎯新高"
-        lines.append(f'{"⭐" * t.get("score", 0) or "·"} <b>{t["symbol"]}</b> FDV {money(t["fdv"])} '
-                     f'(ATH {money(t.get("fdv_ath", 0))}) 距高 {pct(-t.get("dd", 0))}{"" if not t["korea"] else " 🇰🇷"}{tag}')
+            what = f"從高點回落 {sig['pullback']*100:.0f}%，<b>符合進場訊號</b>" if sig["is_pullback"] else f"剛急拉 {pct(sig['pump'])} 創 30 天新高，等回調"
+            active.append(f'・<b>{t["symbol"]}</b>：{what}')
+        if t.get("score", 0) >= 3:
+            top.append(f'{"⭐" * t["score"]} <b>{t["symbol"]}</b>｜FDV {usd(t["fdv"])}｜比最高價低 {t.get("dd", 0)*100:.0f}%')
     added, removed = sorted(cur - prev), sorted(prev - cur)
-    head = f"📋 <b>541 觀察池日報 {day}</b>（{len(rows)} 個，⭐=加分項）\n"
-    if prev:
-        head += f"新進：{', '.join(added) or '無'}\n移出：{', '.join(removed) or '無'}\n"
-    tg_send(head + "\n".join(lines))
+    parts = [
+        f"📋 <b>541 每日觀察池｜{local.month}/{local.day}</b>\n"
+        f"符合 541 五個基本條件的幣共 <b>{len(rows)}</b> 個"
+        f"（Alpha 幣、有幣安合約、沒上幣安現貨、BSC 鏈、FDV {usd(p['fdv_min'])}～{usd(p['fdv_max'])}）。\n"
+        "⭐ 越多代表越符合 4 個加分項（滿分 4 顆）。\n"
+        "FDV＝完全稀釋市值；比最高價低＝現價比歷史最高價跌了多少。",
+        "🔥 <b>正在發動</b>\n" + ("\n".join(active) if active else "今天沒有幣出現「急拉創新高」的訊號。"),
+        f"👀 <b>最值得盯（3 顆星以上，共 {len(top)} 個）</b>\n" + ("\n".join(top) if top else "目前沒有。"),
+        f"其他 {len(rows) - len(top)} 個（2 顆星以下）沒列出。",
+    ]
+    if prev and (added or removed):
+        parts.append(f"🆕 新進觀察池：{'、'.join(added) or '無'}\n👋 移出觀察池：{'、'.join(removed) or '無'}")
+    tg_send("\n\n".join(parts))
     state["pool"] = sorted(cur)
 
 
