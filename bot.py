@@ -43,6 +43,7 @@ BITHUMB_NOTICES = "https://feed-api.bithumb.com/v1/notices"
 NOTICE_WORDS = ("마켓 추가", "마켓추가", "거래지원", "상장", "거래 지원")
 
 HOUR = 3600_000
+STABLES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDE", "USDP", "USD1", "XUSD", "PYUSD"}
 DRY_RUN = False
 
 
@@ -253,9 +254,17 @@ def fetch_universe(cfg):
     tickers = {x["symbol"]: x for x in http_json(f"{FAPI}/ticker/24hr")}
 
     fut_by_base = {}
+    futures_all = []  # 525 用：所有幣安 U 本位永續（不限 Alpha、不限鏈）
     for s in fut_info:
         if s["quoteAsset"] == "USDT" and s["contractType"] == "PERPETUAL" and s["status"] == "TRADING":
             fut_by_base[s["baseAsset"]] = s["symbol"]
+            tk = tickers.get(s["symbol"])
+            if tk and s.get("underlyingType", "COIN") == "COIN" and s["baseAsset"] not in STABLES:
+                futures_all.append({
+                    "symbol": s["baseAsset"], "fut": s["symbol"], "mult": 1,
+                    "chg24": fnum(tk["priceChangePercent"]) / 100, "qvol24": fnum(tk["quoteVolume"]),
+                    "high24": fnum(tk["highPrice"]), "low24": fnum(tk["lowPrice"]), "last": fnum(tk["lastPrice"]),
+                })
     spot_bases = {s["baseAsset"] for s in spot_info if s["status"] == "TRADING"}
 
     tol = cfg["pool_541"]["price_sanity_tolerance"]
@@ -299,7 +308,7 @@ def fetch_universe(cfg):
         for s, t in tickers.items()
         if s.endswith("USDT") and fnum(t["quoteVolume"]) > 5e6
     ]
-    return out, (statistics.median(alt_changes) if alt_changes else 0.0)
+    return out, futures_all, (statistics.median(alt_changes) if alt_changes else 0.0)
 
 
 def norm_name(x):
@@ -499,15 +508,15 @@ def run_541(pool, state, cfg, now, now_ms):
         tail = f'\n\n{bonus_txt}\n\n{links(t)}\n合約地址：<code>{t["contract"]}</code>'
         new_bo = should_send(state, "bo:" + ev, now_ms, cfg, hours=cd)
         if new_bo and not sig["is_pullback"]:
-            tg_send(
-                f'🎯 <b>541 突破提醒：${t["symbol"]}</b>\n'
+            queue(state, "541", 
+                f'🎯 <b>突破提醒：${t["symbol"]}</b>\n'
                 f'發生什麼：這個幣原本在底部盤整，剛剛急拉 {pct(sig["pump"])}，創下 30 天新高。\n'
                 f'怎麼看：<b>先不要追高。</b>541 要等它回落 {cfg["signal_541"]["pullback_min"]*100:.0f}%～'
                 f'{cfg["signal_541"]["pullback_max"]*100:.0f}%，到時我會再發「進場訊號」。\n\n'
                 f'📊 現況\n・現價：{px(t["price"])}（24 小時 {pct(t["chg24"])}）\n{facts}'.rstrip() + tail)
         if sig["is_pullback"] and should_send(state, "pb:" + ev, now_ms, cfg, hours=cd):
-            tg_send(
-                f'🔥 <b>541 進場訊號：${t["symbol"]}</b>\n'
+            queue(state, "541", 
+                f'🔥 <b>進場訊號：${t["symbol"]}</b>\n'
                 f'發生什麼：它先從底部急拉創 30 天新高，現在從高點回落了 {sig["pullback"]*100:.0f}%，'
                 f'正好是 541 說的「底部 → 急拉創新高 → 回調」。\n'
                 f'怎麼看：這是 541 法則的觀察進場點，可以開始研究要不要進。\n\n'
@@ -532,14 +541,14 @@ def market_state(alt_median, state, cfg, now_ms):
     if triggered:
         if not crash.get("active"):
             crash.update(active=True, since=now_ms, ref_ms=btc[peak_i][0], id=str(now_ms))
-            tg_send(f"🚨 <b>大盤急跌警報</b>\n"
+            queue(state, "525", f"🚨 <b>大盤急跌警報</b>\n"
                     f"發生什麼：BTC 在 24 小時內從高點跌了 {dd*100:.1f}%，山寨幣也普遍在跌"
                     f"（一半的山寨 24 小時跌超過 {abs(alt_median)*100:.1f}%）。\n"
                     "接下來：我會用 525 金鐘罩找出跌勢中特別強的幣（堅挺系、反彈系），找到就通知你。")
         crash["last_trigger"] = now_ms
     elif crash.get("active") and now_ms - crash.get("last_trigger", 0) > c["active_hours"] * HOUR:
         crash["active"] = False
-        tg_send(f"✅ <b>大盤急跌警報解除</b>\n已經 {c['active_hours']} 小時沒有再急跌，525 金鐘罩暫停篩選。")
+        queue(state, "525", f"✅ <b>大盤急跌警報解除</b>\n已經 {c['active_hours']} 小時沒有再急跌，525 金鐘罩暫停篩選。")
     return crash, dd
 
 
@@ -591,23 +600,26 @@ def run_525(universe, alt_median, state, cfg, now_ms):
         new = strong
         if new:
             def row(t, ch):
-                return (f'・<a href="https://www.binance.com/zh-TC/futures/{t["fut"]}">${t["symbol"]}</a> '
-                        f'{pct(ch)}（FDV {usd(t["fdv"])}）')
+                return (f'・<a href="https://www.binance.com/zh-TC/futures/{t["fut"]}">{t["symbol"]}</a> '
+                        f'{pct(ch)}（24 小時成交 {usd(t["qvol24"])}）')
             up = [row(t, ch) for t, ch in new if ch >= 0]
             flat = [row(t, ch) for t, ch in new if ch < 0]
-            limit = 10
-            parts = [f"🛡️ <b>525 堅挺系：大盤急跌中的抗跌幣</b>\n"
-                     f"發生什麼：BTC 從高點跌了 {btc_dd*100:.1f}%，同一段時間下面這些幣卻上漲、或跌不到 "
+            limit = 15
+            parts = [f"🛡️ <b>堅挺系：大盤急跌中的抗跌幣</b>\n"
+                     f"發生什麼：BTC 從高點跌了 {btc_dd*100:.1f}%，同一段時間在全部 {len(res)} 個幣安合約裡，"
+                     f"下面這些卻上漲、或跌不到 "
                      f"{abs(c['resilient_max_drop'])*100:.0f}%。\n怎麼看：跌勢中撐得住，可能有主力在護盤，"
                      "是 525 說的「強莊幣」候選。"]
             if up:
                 parts.append("🟢 逆勢上漲\n" + "\n".join(up[:limit]) + (f"\n（另有 {len(up)-limit} 個沒列出）" if len(up) > limit else ""))
             if flat:
                 parts.append("🟡 小跌但撐住\n" + "\n".join(flat[:limit]) + (f"\n（另有 {len(flat)-limit} 個沒列出）" if len(flat) > limit else ""))
-            tg_send("\n\n".join(parts))
+            queue(state, "525", "\n\n".join(parts))
 
-    # 反弹系
+    # 反彈系：先用 24h 高低點篩出「有可能暴跌過」的幣，再抓 5 分 K 細看，避免一次抓 500 個幣的 K 線
     if active or not c["rebound_requires_market_crash"]:
+        cand = [t for t in universe if t.get("high24") and 1 - t["low24"] / t["high24"] >= c["dump_min"] * 0.9]
+
         def work5(t):
             try:
                 return t, rebound_525(fut_klines(t["fut"], "5m", 600), c)
@@ -616,18 +628,51 @@ def run_525(universe, alt_median, state, cfg, now_ms):
                 return t, None
 
         with ThreadPoolExecutor(6) as ex:
-            for t, r in ex.map(work5, universe):
+            for t, r in ex.map(work5, cand):
                 if r and should_send(state, f'reb:{t["symbol"]}:{r["low_ms"]}', now_ms, cfg):
                     m = t["mult"]
-                    tg_send(
-                        f'🚀 <b>525 反彈系：${t["symbol"]} 暴跌後快速拉回</b>\n'
+                    queue(state, "525",
+                        f'🚀 <b>反彈系：{t["symbol"]} 暴跌後快速拉回</b>\n'
                         f'發生什麼：它從 {px(r["p0"] / m)} 暴跌到 {px(r["low"] / m)}（{pct(r["drop"])}），'
                         f'只花 {minutes_txt(r["rec_min"])}就把跌幅收回到只剩 {pct(r["rec_px"] / r["p0"] - 1)}。\n'
                         f'怎麼看：525 規則是「暴跌後 {c["recover_hours"]:g} 小時內，跌幅要縮小到原本的 '
                         f'{c["recover_fraction"]*100:.0f}% 以內」（例：跌 40% 要拉回到 -10% 以內；這次門檻是 '
                         f'{pct(r["drop"] * c["recover_fraction"])}），它做到了，代表有買盤在接。\n\n'
-                        f'📊 現況\n・現在比暴跌前：{pct(r["now_dd"])}\n・FDV（完全稀釋市值）：{usd(t["fdv"])}\n\n{links(t)}'
+                        f'📊 現況\n・現在比暴跌前：{pct(r["now_dd"])}\n・24 小時成交：{usd(t["qvol24"])}\n\n'
+                        f'🔗 <a href="https://www.binance.com/zh-TC/futures/{t["fut"]}">幣安合約</a>'
                     )
+
+
+# ---------------------------------------------------------------- 每小時彙整發送
+CATEGORY = {
+    "541": "🟦 <b>541 抓妖法則</b>（Alpha・BSC 觀察池）",
+    "525": "🟥 <b>525 金鐘罩戰法</b>（全部幣安合約）",
+}
+
+
+def queue(state, cat, text):
+    """異動先存起來，整點再一起發（每小時一次，541 / 525 各一則）。"""
+    state.setdefault("outbox", {}).setdefault(cat, []).append(text)
+
+
+def flush_outbox(state, cfg, now):
+    local = now + timedelta(hours=cfg["timezone_offset_hours"])
+    hour_key = local.strftime("%Y-%m-%d %H")
+    if state.get("last_flush") == hour_key:
+        return
+    prev = state.get("last_flush")
+    state["last_flush"] = hour_key
+    outbox = state.get("outbox", {})
+    if prev is None:
+        return  # 第一次啟動：從下一個整點開始算
+    start = (local - timedelta(hours=1)).strftime("%H:00")
+    for cat in ("541", "525"):
+        items = outbox.get(cat) or []
+        if not items:
+            continue
+        head = f"{CATEGORY[cat]}\n⏰ {start}–{local.strftime('%H:00')} 的異動，共 {len(items)} 則"
+        tg_send(head + "\n\n" + "\n\n━━━━━━━━━━\n\n".join(items))
+    state["outbox"] = {}
 
 
 # ---------------------------------------------------------------- digest / dedupe
@@ -660,7 +705,7 @@ def digest(pool_results, state, cfg, now, force=False):
             top.append(f'{"⭐" * t["score"]} <b>{t["symbol"]}</b>｜FDV {usd(t["fdv"])}｜比最高價低 {t.get("dd", 0)*100:.0f}%')
     added, removed = sorted(cur - prev), sorted(prev - cur)
     parts = [
-        f"📋 <b>541 每日觀察池｜{local.month}/{local.day}</b>\n"
+        f"{CATEGORY['541']}\n📋 <b>每日觀察池｜{local.month}/{local.day}</b>\n"
         f"符合 541 全部必要條件的幣共 <b>{len(rows)}</b> 個"
         f"（Alpha 幣、有幣安合約、沒上幣安現貨、BSC 鏈、FDV {usd(p['fdv_min'])}～{usd(p['fdv_max'])}、"
         "<b>從沒上過 Upbit / Bithumb</b>）。\n"
@@ -696,7 +741,7 @@ def scan(force_digest=False):
     now = datetime.now(timezone.utc)
     now_ms = int(now.timestamp() * 1000)
 
-    universe, alt_median = fetch_universe(cfg)
+    universe, futures_all, alt_median = fetch_universe(cfg)
     p = cfg["pool_541"]
     mem, korea_ok = korea_ever(state, now.strftime("%Y-%m-%d"))
     for t in universe:
@@ -714,8 +759,9 @@ def scan(force_digest=False):
         f"541 觀察池: {len(pool)}，山寨中位數 24h {pct(alt_median)}")
 
     pool_results = run_541(pool, state, cfg, now, now_ms)
-    run_525(universe, alt_median, state, cfg, now_ms)
+    run_525(futures_all, alt_median, state, cfg, now_ms)
     digest(pool_results, state, cfg, now, force=force_digest)
+    flush_outbox(state, cfg, now)
     prune(state, now_ms)
     save_state(state)
     log("完成")
@@ -739,7 +785,8 @@ def main():
         return gh_annotate()
     if TG.get("new"):
         # 第一次找到發送對象：先打招呼，並立刻補發今天的日報
-        tg_send("✅ <b>BSC 妖幣雷達已連線</b>\n每 2 分鐘掃描一次，541 / 525 有異動就通知，每天 09:00 發觀察池日報。")
+        tg_send("✅ <b>BSC 妖幣雷達已連線</b>\n每 2 分鐘掃描一次；有異動時每小時整點彙整發送，541 和 525 分開各一則；"
+                "每天 09:00 發 541 觀察池日報。")
     first_digest = a.digest_now or TG.get("new", False)
     if a.loop:
         # 連續掃描；有 --max-runtime 時到時間就結束（GitHub Actions 接力用）
