@@ -152,7 +152,7 @@ def resolve_chat():
     TG["found"] = len(chats)
     if chats:
         best = min(chats.values(), key=lambda c: rank[c["type"]])
-        TG.update(chat=str(best["id"]), auto=True)
+        TG.update(chat=str(best["id"]), auto=True, new=True)
         state["tg_chat"] = TG["chat"]
         save_state(state)
 
@@ -587,7 +587,10 @@ def main():
                 log("Telegram 發送失敗:", TG_STATS["errors"])
                 TG_STATS["errors"].clear()
             time.sleep(a.loop)
-    scan(force_digest=a.digest_now)
+    if TG.get("new"):
+        # 第一次找到頻道：先打招呼，並立刻補發今天的日報
+        tg_send("✅ <b>BSC 妖幣雷達已連線</b>\n每 5 分鐘掃描一次，541 / 525 有異動就通知，每天 09:00 發觀察池日報。")
+    scan(force_digest=a.digest_now or TG.get("new", False))
     return gh_annotate()
 
 
