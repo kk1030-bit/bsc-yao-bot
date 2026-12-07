@@ -521,7 +521,8 @@ def run_541(pool, state, cfg, now, now_ms):
                 f'正好是 541 說的「底部 → 急拉創新高 → 回調」。\n'
                 f'怎麼看：這是 541 法則的觀察進場點，可以開始研究要不要進。\n\n'
                 f'📊 現況\n・現價：{px(t["price"])}（這波最高 {px(sig["peak"] / m)}）\n'
-                f'・拉升前的底部區間最高到 {px(sig["base_hi"] / m)}\n{facts}'.rstrip() + tail)
+                f'・拉升前的底部區間最高到 {px(sig["base_hi"] / m)}\n{facts}'.rstrip() + tail,
+                cfg, urgent=cfg.get("notify", {}).get("urgent_entry_signal", True))
     return results
 
 
@@ -538,18 +539,19 @@ def market_state(alt_median, state, cfg, now_ms):
     # 換新的急跌定義後改用新欄位：舊規則誤判的「急跌中」狀態直接作廢，不會再補發名單
     state.pop("crash", None)
     crash = state.setdefault("crash_v2", {})
+    alert = None
     if triggered:
         if not crash.get("active"):
             crash.update(active=True, since=now_ms, ref_ms=btc[peak_i][0], id=str(now_ms))
-            queue(state, "525", f"🚨 <b>大盤急跌警報</b>\n"
-                    f"發生什麼：BTC 在 24 小時內從高點跌了 {dd*100:.1f}%，山寨幣也普遍在跌"
-                    f"（一半的山寨 24 小時跌超過 {abs(alt_median)*100:.1f}%）。\n"
-                    "接下來：我會用 525 金鐘罩找出跌勢中特別強的幣（堅挺系、反彈系），找到就通知你。")
+            alert = (f"🚨 <b>大盤急跌警報</b>\n"
+                     f"發生什麼：BTC 現在比 24 小時高點低 {dd*100:.1f}%，山寨幣也普遍在跌"
+                     f"（一半的山寨 24 小時跌超過 {abs(alt_median)*100:.1f}%）。\n"
+                     "接下來：下面是這一刻的 525 堅挺系名單；之後出現的反彈系會在整點彙整通知。")
         crash["last_trigger"] = now_ms
     elif crash.get("active") and now_ms - crash.get("last_trigger", 0) > c["active_hours"] * HOUR:
         crash["active"] = False
         queue(state, "525", f"✅ <b>大盤急跌警報解除</b>\n已經 {c['active_hours']} 小時沒有再急跌，525 金鐘罩暫停篩選。")
-    return crash, dd
+    return crash, dd, alert
 
 
 def rebound_525(k5, c):
@@ -576,8 +578,9 @@ def rebound_525(k5, c):
 
 def run_525(universe, alt_median, state, cfg, now_ms):
     c = cfg["crash_525"]
-    crash, btc_dd = market_state(alt_median, state, cfg, now_ms)
+    crash, btc_dd, alert = market_state(alt_median, state, cfg, now_ms)
     active = crash.get("active")
+    res_text = None
 
     # 坚挺系：急跌期間，從 BTC 高點時刻到現在，逆勢上漲或跌幅不超過 -5%
     if active and not crash.get("res_sent"):
@@ -614,7 +617,14 @@ def run_525(universe, alt_median, state, cfg, now_ms):
                 parts.append("🟢 逆勢上漲\n" + "\n".join(up[:limit]) + (f"\n（另有 {len(up)-limit} 個沒列出）" if len(up) > limit else ""))
             if flat:
                 parts.append("🟡 小跌但撐住\n" + "\n".join(flat[:limit]) + (f"\n（另有 {len(flat)-limit} 個沒列出）" if len(flat) > limit else ""))
-            queue(state, "525", "\n\n".join(parts))
+            res_text = "\n\n".join(parts)
+
+    if alert:
+        # 急跌警報 + 當下的堅挺系名單合成一則，即時發
+        msg = alert + (f"\n\n━━━━━━━━━━\n\n{res_text}" if res_text else "")
+        queue(state, "525", msg, cfg, urgent=cfg.get("notify", {}).get("urgent_crash_alert", True))
+    elif res_text:
+        queue(state, "525", res_text)
 
     # 反彈系：先用 24h 高低點篩出「有可能暴跌過」的幣，再抓 5 分 K 細看，避免一次抓 500 個幣的 K 線
     if active or not c["rebound_requires_market_crash"]:
@@ -650,8 +660,20 @@ CATEGORY = {
 }
 
 
-def queue(state, cat, text):
-    """異動先存起來，整點再一起發（每小時一次，541 / 525 各一則）。"""
+def queue(state, cat, text, cfg=None, urgent=False):
+    """一般異動先存起來，整點再一起發（每小時一次，541 / 525 各一則）。
+    urgent=True 的（急跌警報、541 進場訊號）立刻發，但每類每小時最多 urgent_max_per_hour 則，超過就併入整點。"""
+    if urgent and cfg:
+        limit = cfg.get("notify", {}).get("urgent_max_per_hour", 2)
+        hour = datetime.now(timezone.utc).strftime("%Y-%m-%d %H")
+        used = state.setdefault("urgent_used", {})
+        if used.get("hour") != hour:
+            used.clear()
+            used["hour"] = hour
+        if used.get(cat, 0) < limit:
+            used[cat] = used.get(cat, 0) + 1
+            tg_send(f"{CATEGORY[cat]}｜⚡ 即時通知\n\n{text}")
+            return
     state.setdefault("outbox", {}).setdefault(cat, []).append(text)
 
 

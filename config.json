@@ -36,6 +36,12 @@
     "rebound_requires_market_crash": true
   },
 
+  "notify": {
+    "urgent_crash_alert": true,
+    "urgent_entry_signal": true,
+    "urgent_max_per_hour": 2
+  },
+
   "digest_hour_local": 9,
   "alert_cooldown_hours": 24
 }
