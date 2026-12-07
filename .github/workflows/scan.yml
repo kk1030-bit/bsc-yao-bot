@@ -5,7 +5,6 @@ on:
     - cron: "*/5 * * * *"   # 每 5 分鐘（GitHub 尖峰時段可能延遲幾分鐘）
   push:
     branches: [main]
-    paths: ["bot.py", "config.json", ".github/workflows/scan.yml"]
   # 手動執行：Actions 分頁 → BSC 妖幣雷達 → Run workflow
   workflow_dispatch:
     inputs:
