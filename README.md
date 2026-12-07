@@ -1,6 +1,6 @@
 # BSC 妖幣雷達（541 抓妖法則 + 525 金鐘罩）
 
-每 5 分鐘在雲端掃描一次，發現異動就推送到你的 Telegram 頻道。電腦關機或休眠都不影響，手機開 Telegram 就能看。
+每 2 分鐘在雲端掃描一次，發現異動就推送到你的 Telegram 頻道。電腦關機或休眠都不影響，手機開 Telegram 就能看。
 
 ## 推送內容
 
@@ -56,14 +56,9 @@
 > - **公開 repo**：GitHub Actions 完全免費、不限分鐘數。Token 存在 Secrets 裡不會外洩，但程式碼和門檻參數別人看得到。
 > - **私人 repo**：每月只有 2000 分鐘免費額度，每 5 分鐘跑一次大約 8600 分鐘/月，會超額。用私人 repo 的話，把 `scan.yml` 的 cron 改成 `*/30 * * * *`（每 30 分鐘），或改用下面的 VPS 方案。
 
-> **GitHub 自己的排程不可靠**（實測新 repo 超過一個半小時都沒跑過），所以改用 cron-job.org 每 5 分鐘呼叫 GitHub 觸發掃描，GitHub 排程只留每小時一次當備援。
->
-> cron-job.org 設定：
-> - URL：`https://api.github.com/repos/<你的帳號>/bsc-yao-bot/actions/workflows/scan.yml/dispatches`
-> - 每 5 分鐘、方法 POST、Body：`{"ref":"main"}`
-> - Headers：`Authorization: Bearer <GitHub fine-grained token>`、`Accept: application/vnd.github+json`、`Content-Type: application/json`
-> - Token 只開這個 repo 的 **Actions: Read and write** 權限
-> - 成功時回應碼是 204
+> **運行方式：GitHub Actions 接力。** GitHub 自己的排程不可靠（實測這個 repo 的排程一直沒有觸發），所以每一輪連續掃描約 5.5 小時（每 2 分鐘一次），結束時自己啟動下一輪；另有每 6 小時的排程當備援。
+> - 想停掉：Actions 分頁 → 取消正在跑的那一輪，它就不會再接下一輪
+> - 風險：GitHub 不鼓勵把 Actions 當 24 小時伺服器用，有機率停用這個 repo 的 Actions。想更穩定可改用 VPS（見下方）
 
 ### 3.（選用）VPS 方案：更即時
 如果有一台非美國地區的 VPS（新加坡、東京等），可以每 2 分鐘掃一次：

@@ -1,13 +1,16 @@
 name: BSC 妖幣雷達
 
+# 接力模式：每一輪連續掃描約 5.5 小時（每 2 分鐘一次），結束時自己啟動下一輪，
+# 不依賴 GitHub 的排程（實測這個 repo 的排程一直沒有觸發）。
+# 想停掉：到 Actions 分頁取消正在跑的那一輪，它就不會再接下一輪。
 on:
-  # 主要由 cron-job.org 每 5 分鐘呼叫 workflow_dispatch 觸發（GitHub 自己的排程不穩，常延遲或不跑）
-  # 這裡的每小時排程只當備援
+  # 備援：萬一接力斷掉，每 6 小時嘗試重新接上
   schedule:
-    - cron: "23 * * * *"
+    - cron: "23 */6 * * *"
+  # 改程式或參數時：立刻掃一次並附日報，再接上接力
   push:
     branches: [main]
-  # 手動執行：Actions 分頁 → BSC 妖幣雷達 → Run workflow；cron-job.org 也是呼叫這個
+  # 手動執行：Actions 分頁 → BSC 妖幣雷達 → Run workflow
   workflow_dispatch:
     inputs:
       digest_now:
@@ -15,15 +18,23 @@ on:
         type: boolean
         default: false
 
+# 同一時間最多一輪在跑、一輪在排隊，多出來的會自動取消，不會變成好幾條接力
 concurrency:
-  group: scan
+  group: ${{ github.event_name == 'push' && 'scan-once' || 'scan-loop' }}
   cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write   # 讓這一輪結束時能啟動下一輪
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 350
     steps:
+      - name: 記錄開始時間
+        run: echo "START_TS=$(date +%s)" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v6
 
       - uses: actions/setup-python@v6
@@ -43,15 +54,19 @@ jobs:
           # 你的 Token 存在 SBWGC_BOT 這個 Secret；以後改名成 TG_BOT_TOKEN 也能用
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN || secrets.SBWGC_BOT }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          # 只回報有沒有設定（true/false），不含任何值；用來抓「填到 Variables 分頁」這類錯誤
+          # 只回報有沒有設定（true/false），不含任何值
           TG_DIAG: >-
             secret.TG_BOT_TOKEN=${{ secrets.TG_BOT_TOKEN != '' }}
             secret.SBWGC_BOT=${{ secrets.SBWGC_BOT != '' }}
             secret.TG_CHAT_ID=${{ secrets.TG_CHAT_ID != '' }}
-            var.TG_BOT_TOKEN=${{ vars.TG_BOT_TOKEN != '' }}
-            var.TG_CHAT_ID=${{ vars.TG_CHAT_ID != '' }}
-        # push（改程式或參數）時也附一份日報，方便確認設定生效
-        run: python bot.py --once ${{ (inputs.digest_now || github.event_name == 'push') && '--digest-now' || '' }}
+          EVENT: ${{ github.event_name }}
+          DIGEST: ${{ inputs.digest_now && '--digest-now' || '' }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            python bot.py --once --digest-now
+          else
+            python bot.py --loop 120 --max-runtime 19800 $DIGEST   # 5.5 小時
+          fi
 
       - name: 保存狀態
         if: always()
@@ -59,3 +74,19 @@ jobs:
         with:
           path: state
           key: state-${{ github.run_id }}
+
+      - name: 接力下一輪
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          ran=$(( $(date +%s) - START_TS ))
+          # push 跑完一定接上；長時間那輪就算最後出錯也接上；剛啟動就失敗則停止，避免空轉
+          if [ "$JOB_STATUS" = success ] || [ "$ran" -ge 1200 ]; then
+            gh workflow run scan.yml --ref main -R "$GITHUB_REPOSITORY"
+            echo "::notice title=接力::已啟動下一輪（這一輪跑了 $((ran / 60)) 分鐘）"
+          else
+            echo "::error title=接力::啟動 $((ran / 60)) 分鐘就失敗，停止接力避免空轉"
+            exit 1
+          fi

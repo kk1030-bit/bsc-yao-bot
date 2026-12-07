@@ -180,8 +180,9 @@ def gh_annotate():
         print("::notice title=Telegram::沒設定 TG_CHAT_ID，已自動找到發送對象（機器人私訊）", flush=True)
     if TG_STATS["errors"]:
         errs = "; ".join(sorted(set(TG_STATS["errors"])))
-        print(f"::error title=Telegram::成功 {TG_STATS['sent']} 則，失敗 {len(TG_STATS['errors'])} 則：{errs}", flush=True)
-        return 1
+        level = "warning" if TG_STATS["sent"] else "error"
+        print(f"::{level} title=Telegram::成功 {TG_STATS['sent']} 則，失敗 {len(TG_STATS['errors'])} 則：{errs}", flush=True)
+        return 0 if TG_STATS["sent"] else 1
     print(f"::notice title=Telegram::成功發送 {TG_STATS['sent']} 則", flush=True)
     return 0
 
@@ -573,6 +574,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--loop", type=int, metavar="SECONDS")
+    ap.add_argument("--max-runtime", type=int, metavar="SECONDS", help="--loop 模式最多跑多久")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--test-telegram", action="store_true")
     ap.add_argument("--digest-now", action="store_true")
@@ -583,20 +585,25 @@ def main():
         tg_send("✅ BSC 妖幣雷達連線成功")
         log("Telegram:", TG_STATS)
         return gh_annotate()
+    if TG.get("new"):
+        # 第一次找到發送對象：先打招呼，並立刻補發今天的日報
+        tg_send("✅ <b>BSC 妖幣雷達已連線</b>\n每 2 分鐘掃描一次，541 / 525 有異動就通知，每天 09:00 發觀察池日報。")
+    first_digest = a.digest_now or TG.get("new", False)
     if a.loop:
+        # 連續掃描；有 --max-runtime 時到時間就結束（GitHub Actions 接力用）
+        deadline = time.time() + a.max_runtime if a.max_runtime else None
         while True:
+            t0 = time.time()
             try:
-                scan()
+                scan(force_digest=first_digest)
             except Exception as e:  # noqa: BLE001
                 log("掃描失敗:", e)
-            if TG_STATS["errors"]:
-                log("Telegram 發送失敗:", TG_STATS["errors"])
-                TG_STATS["errors"].clear()
-            time.sleep(a.loop)
-    if TG.get("new"):
-        # 第一次找到頻道：先打招呼，並立刻補發今天的日報
-        tg_send("✅ <b>BSC 妖幣雷達已連線</b>\n每 5 分鐘掃描一次，541 / 525 有異動就通知，每天 09:00 發觀察池日報。")
-    scan(force_digest=a.digest_now or TG.get("new", False))
+            first_digest = False
+            if deadline and time.time() + a.loop > deadline:
+                break
+            time.sleep(max(5, a.loop - (time.time() - t0)))
+        return gh_annotate()
+    scan(force_digest=first_digest)
     return gh_annotate()
 
 
