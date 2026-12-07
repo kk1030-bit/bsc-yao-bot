@@ -131,19 +131,30 @@ def tg_send(text):
             {"chat_id": chat, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": "true"}
         ).encode()
         # 自己發請求而不用 http_json：錯誤訊息裡絕不能帶出含 token 的網址
-        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body)
-        try:
-            with urllib.request.urlopen(req, timeout=25) as r:
-                json.load(r)
-            TG_STATS["sent"] += 1
-        except urllib.error.HTTPError as e:
+        err = None
+        for attempt in range(3):
+            req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body)
             try:
-                desc = json.load(e).get("description", "")
-            except ValueError:
-                desc = ""
-            TG_STATS["errors"].append(f"HTTP {e.code} {desc}")
-        except Exception as e:  # noqa: BLE001
-            TG_STATS["errors"].append(type(e).__name__)
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    json.load(r)
+                TG_STATS["sent"] += 1
+                err = None
+                break
+            except urllib.error.HTTPError as e:
+                try:
+                    desc = json.load(e).get("description", "")
+                except ValueError:
+                    desc = ""
+                err = f"HTTP {e.code} {desc}"
+                if e.code == 429:  # 發太快：照 Telegram 要求等一下再發
+                    time.sleep(5)
+                elif e.code < 500:
+                    break  # token 錯、對象錯這類問題，重試也沒用
+            except Exception as e:  # noqa: BLE001  （網路瞬斷：重試）
+                err = type(e).__name__
+            time.sleep(3 * (attempt + 1))
+        if err:
+            TG_STATS["errors"].append(err)
         time.sleep(1)
 
 
