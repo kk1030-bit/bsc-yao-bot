@@ -126,32 +126,6 @@ TG_STATS = {"sent": 0, "errors": []}
 TG = {"chat": os.environ.get("TG_CHAT_ID") or "", "auto": False, "found": 0}
 
 
-def resolve_token():
-    """TG_BOT_TOKEN 沒讀到時，從其他 Secret 裡找長得像 Telegram Token 的值（名稱填錯的備援）。只記名稱，不印值。"""
-    import re
-    try:
-        secrets = json.loads(os.environ.pop("ALL_SECRETS", "") or "{}")
-    except ValueError:
-        secrets = {}
-    names = sorted(k for k in secrets if k.lower() != "github_token")
-    TG["secret_names"] = names
-    if os.environ.get("TG_BOT_TOKEN"):
-        return
-    for k in names:
-        v = str(secrets[k]).strip()
-        if re.fullmatch(r"\d{6,12}:[A-Za-z0-9_-]{30,}", v):
-            os.environ["TG_BOT_TOKEN"] = v
-            TG["token_from"] = k
-            break
-    if not TG["chat"]:
-        for k in names:
-            v = str(secrets[k]).strip()
-            if re.fullmatch(r"-100\d{6,}|@[A-Za-z0-9_]{5,}", v):
-                TG["chat"] = v
-                TG["chat_from"] = k
-                break
-
-
 def resolve_chat():
     """沒設定 TG_CHAT_ID 時，從機器人收到的更新裡找它所在的頻道，找到後記在狀態檔。"""
     token = os.environ.get("TG_BOT_TOKEN")
@@ -188,13 +162,10 @@ def gh_annotate():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return 0
     diag = os.environ.get("TG_DIAG", "")
-    names = ", ".join(TG.get("secret_names", [])) or "（無）"
     if not os.environ.get("TG_BOT_TOKEN"):
         # 只發警告不算失敗，免得每 5 分鐘寄一封失敗通知信
-        print(f"::warning title=Telegram::TG_BOT_TOKEN 沒設定，訊息沒有發出（{diag}；這個 repo 的 Secret 名稱：{names}）", flush=True)
+        print(f"::warning title=Telegram::TG_BOT_TOKEN 沒設定，訊息沒有發出（{diag}）", flush=True)
         return 0
-    if TG.get("token_from"):
-        print(f"::notice title=Telegram::Token 是從 Secret「{TG['token_from']}」讀到的，建議改名為 TG_BOT_TOKEN", flush=True)
     if not TG["chat"] and not TG_STATS["errors"]:
         print("::warning title=Telegram::Token 有讀到，但找不到頻道：請把機器人加成頻道管理員，"
               "再到頻道隨便發一則訊息（或設定 TG_CHAT_ID）", flush=True)
@@ -601,7 +572,6 @@ def main():
     ap.add_argument("--digest-now", action="store_true")
     a = ap.parse_args()
     DRY_RUN = a.dry_run
-    resolve_token()
     resolve_chat()
     if a.test_telegram:
         tg_send("✅ BSC 妖幣雷達連線成功")

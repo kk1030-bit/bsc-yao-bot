@@ -39,16 +39,16 @@ jobs:
 
       - name: 掃描
         env:
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          # 你的 Token 存在 SBWGC_BOT 這個 Secret；以後改名成 TG_BOT_TOKEN 也能用
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN || secrets.SBWGC_BOT }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           # 只回報有沒有設定（true/false），不含任何值；用來抓「填到 Variables 分頁」這類錯誤
           TG_DIAG: >-
             secret.TG_BOT_TOKEN=${{ secrets.TG_BOT_TOKEN != '' }}
+            secret.SBWGC_BOT=${{ secrets.SBWGC_BOT != '' }}
             secret.TG_CHAT_ID=${{ secrets.TG_CHAT_ID != '' }}
             var.TG_BOT_TOKEN=${{ vars.TG_BOT_TOKEN != '' }}
             var.TG_CHAT_ID=${{ vars.TG_CHAT_ID != '' }}
-          # 名稱填錯時的備援：bot 只回報 Secret 名稱、從中找出長得像 Telegram Token 的那個，不印出任何值
-          ALL_SECRETS: ${{ toJSON(secrets) }}
         # push（改程式或參數）時也附一份日報，方便確認設定生效
         run: python bot.py --once ${{ (inputs.digest_now || github.event_name == 'push') && '--digest-now' || '' }}
 
