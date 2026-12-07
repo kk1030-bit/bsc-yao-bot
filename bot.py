@@ -13,6 +13,7 @@
 import argparse
 import json
 import math
+import re
 import os
 import statistics
 import sys
@@ -33,7 +34,13 @@ ALPHA_LIST = "https://www.binance.com/bapi/defi/v1/public/wallet-direct/buw/wall
 ALPHA_KLINES = "https://www.binance.com/bapi/defi/v1/public/alpha-trade/klines"
 SPOT_INFO = "https://data-api.binance.vision/api/v3/exchangeInfo?permissions=SPOT"
 UPBIT = "https://api.upbit.com/v1/market/all"
-BITHUMB = "https://api.bithumb.com/public/ticker/ALL_KRW"
+BITHUMB = "https://api.bithumb.com/v1/market/all"
+BITHUMB_OLD = "https://api.bithumb.com/public/ticker/ALL_KRW"
+# 曾經上過韓國交易所的幣（永久記錄，下架也不刪）。bot 每次掃描看到新的就記進狀態檔；這個檔是寫進 repo 的底稿
+KOREA_SEED = os.path.join(HERE, "korea_ever_listed.json")
+# Bithumb 最新公告（只回傳最新 5 則）：抓「上架 / 下架」公告裡的代碼，比市場真正開始交易更早排除
+BITHUMB_NOTICES = "https://feed-api.bithumb.com/v1/notices"
+NOTICE_WORDS = ("마켓 추가", "마켓추가", "거래지원", "상장", "거래 지원")
 
 HOUR = 3600_000
 DRY_RUN = False
@@ -240,16 +247,6 @@ def fetch_universe(cfg):
             fut_by_base[s["baseAsset"]] = s["symbol"]
     spot_bases = {s["baseAsset"] for s in spot_info if s["status"] == "TRADING"}
 
-    korea = set()
-    try:
-        korea |= {m["market"].split("-", 1)[1] for m in http_json(UPBIT)}
-    except Exception as e:  # noqa: BLE001
-        log("Upbit 讀取失敗:", e)
-    try:
-        korea |= {k for k in http_json(BITHUMB)["data"] if k != "date"}
-    except Exception as e:  # noqa: BLE001
-        log("Bithumb 讀取失敗:", e)
-
     tol = cfg["pool_541"]["price_sanity_tolerance"]
     out = []
     for a in alpha:
@@ -282,7 +279,6 @@ def fetch_universe(cfg):
                 "fdv": fnum(a["fdv"]),
                 "mcap": fnum(a["marketCap"]),
                 "listing_ms": a.get("listingTime") or 0,
-                "korea": sym in korea,
                 "chg24": fnum(tickers[fut]["priceChangePercent"]) / 100,
                 "qvol24": fnum(tickers[fut]["quoteVolume"]),
             }
@@ -293,6 +289,78 @@ def fetch_universe(cfg):
         if s.endswith("USDT") and fnum(t["quoteVolume"]) > 5e6
     ]
     return out, (statistics.median(alt_changes) if alt_changes else 0.0)
+
+
+def norm_name(x):
+    return re.sub(r"[^a-z0-9]", "", (x or "").lower())
+
+
+def fetch_korea():
+    """Upbit（KRW/BTC/USDT 市場）與 Bithumb 目前上架的所有幣：回傳 {代碼: 交易所}、{幣名: 交易所}、兩家是否都讀成功。"""
+    syms, names, ok = {}, {}, True
+    for ex, url in (("Upbit", UPBIT), ("Bithumb", BITHUMB)):
+        try:
+            for m in http_json(url):
+                syms.setdefault(m["market"].split("-", 1)[1].upper(), ex)
+                n = norm_name(m.get("english_name"))
+                if len(n) >= 3:
+                    names.setdefault(n, ex)
+        except Exception as e:  # noqa: BLE001
+            if ex == "Bithumb":
+                try:
+                    for k in http_json(BITHUMB_OLD)["data"]:
+                        if k != "date":
+                            syms.setdefault(k.upper(), ex)
+                    continue
+                except Exception:  # noqa: BLE001
+                    pass
+            log(f"{ex} 讀取失敗:", e)
+            ok = False
+    return syms, names, ok
+
+
+def fetch_bithumb_notices():
+    """回傳 {代碼: 公告說明}。公告標題像「마인드네트워크(FHE) 원화 마켓 추가」，括號裡就是代碼。"""
+    out = {}
+    try:
+        for n in http_json(BITHUMB_NOTICES):
+            title = n.get("title", "")
+            cats = " ".join(n.get("categories") or [])
+            if not any(w in title or w in cats for w in NOTICE_WORDS):
+                continue
+            for sym in re.findall(r"\(([A-Z0-9]{2,15})\)", title):
+                out.setdefault(sym, f"Bithumb 公告（{n.get('published_at', '')[:10]}）：{title}")
+    except Exception as e:  # noqa: BLE001
+        log("Bithumb 公告讀取失敗:", e)
+    return out
+
+
+def korea_ever(state, today):
+    """合併：repo 底稿 + 狀態檔裡的歷史記錄 + 這次看到的現況。只增不減。"""
+    mem = state.setdefault("korea_ever", {"symbols": {}, "names": {}})
+    seed = load_json(KOREA_SEED, {})
+    for kind in ("symbols", "names"):
+        for k, v in seed.get(kind, {}).items():
+            mem[kind].setdefault(k, v)
+    syms, names, ok = fetch_korea()
+    for k, ex in syms.items():
+        mem["symbols"].setdefault(k, f"{ex}（{today} 起記錄）")
+    for k, ex in names.items():
+        mem["names"].setdefault(k, f"{ex}（{today} 起記錄）")
+    for k, why in fetch_bithumb_notices().items():
+        mem["symbols"].setdefault(k, why)
+    return mem, ok
+
+
+def korea_hit(t, mem):
+    """這個幣上過韓所嗎？代碼或幣名任一個對上就算（寧可錯殺）。回傳原因文字，沒上過則回傳空字串。"""
+    sym = t["symbol"].upper()
+    if sym in mem["symbols"]:
+        return f"代碼 {sym} 在 {mem['symbols'][sym]}"
+    n = norm_name(t["name"])
+    if len(n) >= 3 and n in mem["names"]:
+        return f"幣名 {t['name']} 在 {mem['names'][n]}"
+    return ""
 
 
 def fut_klines(symbol, interval, limit):
@@ -328,7 +396,6 @@ def ath_info(t, state, today):
 def bonus_541(t, ath, cfg, now):
     b = cfg["bonus_541"]
     items = []
-    items.append(("沒上韓國交易所（Upbit / Bithumb）", not t["korea"]))
     ath_price = ath["ath"] if ath else 0
     dd = 1 - t["price"] / ath_price if ath_price else 0
     days = ath["daily"][-(b["bottom_days"] + 3):-3] if ath else []
@@ -400,7 +467,7 @@ def run_541(pool, state, cfg, now, now_ms):
         # 有突破信號時，「底部調整很久」改看突破前那段底部，而不是已經拉起來的今天
         if sig and sig["is_base"] and ath and ath["ath"]:
             base_dd = 1 - (sig["base_hi"] / t["mult"]) / ath["ath"]
-            items[1] = ("底部盤整夠久（離歷史高點跌超過 60%，盤整期間振幅不大）", base_dd >= cfg["bonus_541"]["bottom_min_drawdown_from_ath"])
+            items[0] = ("底部盤整夠久（離歷史高點跌超過 60%，盤整期間振幅不大）", base_dd >= cfg["bonus_541"]["bottom_min_drawdown_from_ath"])
         t["bonus"] = items
         t["score"] = sum(1 for _, ok in items if ok)
         t["dd"] = dd
@@ -411,7 +478,9 @@ def run_541(pool, state, cfg, now, now_ms):
         # 同一波拉升只推一次：每個幣在 breakout_lookback_hours 內只發一次新高、一次回調
         ev, cd = t["symbol"], s["breakout_lookback_hours"]
         m = t["mult"]
-        bonus_txt = f"⭐ 加分項 {t['score']}/4\n" + "\n".join(f'{"✅" if ok else "❌"} {name}' for name, ok in items)
+        bonus_txt = ("✔️ 已通過 541 全部必要條件（含：從沒上過 Upbit / Bithumb）\n\n"
+                     f"⭐ 加分項 {t['score']}/{len(items)}\n"
+                     + "\n".join(f'{"✅" if ok else "❌"} {name}' for name, ok in items))
         facts = (
             f'・FDV（完全稀釋市值）：{usd(t["fdv"])}\n'
             f'・比歷史最高價低 {dd*100:.0f}%\n'
@@ -574,19 +643,23 @@ def digest(pool_results, state, cfg, now, force=False):
         if sig and sig["is_base"] and sig["is_pump"]:
             what = f"從高點回落 {sig['pullback']*100:.0f}%，<b>符合進場訊號</b>" if sig["is_pullback"] else f"剛急拉 {pct(sig['pump'])} 創 30 天新高，等回調"
             active.append(f'・<b>{t["symbol"]}</b>：{what}')
-        if t.get("score", 0) >= 3:
+        if t.get("score", 0) >= 2:
             top.append(f'{"⭐" * t["score"]} <b>{t["symbol"]}</b>｜FDV {usd(t["fdv"])}｜比最高價低 {t.get("dd", 0)*100:.0f}%')
     added, removed = sorted(cur - prev), sorted(prev - cur)
     parts = [
         f"📋 <b>541 每日觀察池｜{local.month}/{local.day}</b>\n"
-        f"符合 541 五個基本條件的幣共 <b>{len(rows)}</b> 個"
-        f"（Alpha 幣、有幣安合約、沒上幣安現貨、BSC 鏈、FDV {usd(p['fdv_min'])}～{usd(p['fdv_max'])}）。\n"
-        "⭐ 越多代表越符合 4 個加分項（滿分 4 顆）。\n"
+        f"符合 541 全部必要條件的幣共 <b>{len(rows)}</b> 個"
+        f"（Alpha 幣、有幣安合約、沒上幣安現貨、BSC 鏈、FDV {usd(p['fdv_min'])}～{usd(p['fdv_max'])}、"
+        "<b>從沒上過 Upbit / Bithumb</b>）。\n"
+        "⭐ 越多代表越符合 3 個加分項（底部盤整夠久、去年發的幣、歷史最高 FDV 不超過 10 億，滿分 3 顆）。\n"
         "FDV＝完全稀釋市值；比最高價低＝現價比歷史最高價跌了多少。",
         "🔥 <b>正在發動</b>\n" + ("\n".join(active) if active else "今天沒有幣出現「急拉創新高」的訊號。"),
-        f"👀 <b>最值得盯（3 顆星以上，共 {len(top)} 個）</b>\n" + ("\n".join(top) if top else "目前沒有。"),
-        f"其他 {len(rows) - len(top)} 個（2 顆星以下）沒列出。",
+        f"👀 <b>最值得盯（2 顆星以上，共 {len(top)} 個）</b>\n" + ("\n".join(top) if top else "目前沒有。"),
+        f"其他 {len(rows) - len(top)} 個（1 顆星以下）沒列出。",
     ]
+    excluded = state.get("korea_excluded", [])
+    if excluded:
+        parts.append(f"🇰🇷 FDV 符合但<b>上過韓國交易所</b>、依原則排除的 {len(excluded)} 個：{'、'.join(excluded)}")
     if prev and (added or removed):
         parts.append(f"🆕 新進觀察池：{'、'.join(added) or '無'}\n👋 移出觀察池：{'、'.join(removed) or '無'}")
     tg_send("\n\n".join(parts))
@@ -612,8 +685,20 @@ def scan(force_digest=False):
 
     universe, alt_median = fetch_universe(cfg)
     p = cfg["pool_541"]
-    pool = [t for t in universe if p["fdv_min"] <= t["fdv"] <= p["fdv_max"]]
-    log(f"Alpha+BSC+合約+非現貨: {len(universe)}，541 觀察池: {len(pool)}，山寨中位數 24h {pct(alt_median)}")
+    mem, korea_ok = korea_ever(state, now.strftime("%Y-%m-%d"))
+    for t in universe:
+        t["korea"] = korea_hit(t, mem)
+    in_range = [t for t in universe if p["fdv_min"] <= t["fdv"] <= p["fdv_max"]]
+    # 541 原則：只要上過 Upbit / Bithumb 就不能進觀察池
+    pool = [t for t in in_range if not t["korea"]]
+    state["korea_excluded"] = sorted(t["symbol"] for t in in_range if t["korea"])
+    if not korea_ok and not mem["symbols"]:
+        # 讀不到韓所資料又沒有歷史記錄：寧可這輪不發 541，也不要放錯幣進來
+        log("韓所資料讀取失敗且無歷史記錄，本輪跳過 541")
+        pool = []
+    log(f"Alpha+BSC+合約+非現貨: {len(universe)}，FDV 範圍內 {len(in_range)}，"
+        f"上過韓所排除 {len(in_range) - len([t for t in in_range if not t['korea']])}，"
+        f"541 觀察池: {len(pool)}，山寨中位數 24h {pct(alt_median)}")
 
     pool_results = run_541(pool, state, cfg, now, now_ms)
     run_525(universe, alt_median, state, cfg, now_ms)
