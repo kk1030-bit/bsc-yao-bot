@@ -47,6 +47,8 @@ jobs:
             secret.TG_CHAT_ID=${{ secrets.TG_CHAT_ID != '' }}
             var.TG_BOT_TOKEN=${{ vars.TG_BOT_TOKEN != '' }}
             var.TG_CHAT_ID=${{ vars.TG_CHAT_ID != '' }}
+          # 名稱填錯時的備援：bot 只回報 Secret 名稱、從中找出長得像 Telegram Token 的那個，不印出任何值
+          ALL_SECRETS: ${{ toJSON(secrets) }}
         # push（改程式或參數）時也附一份日報，方便確認設定生效
         run: python bot.py --once ${{ (inputs.digest_now || github.event_name == 'push') && '--digest-now' || '' }}
 
