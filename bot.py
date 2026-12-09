@@ -474,6 +474,9 @@ def run_541(pool, state, cfg, now, now_ms):
         try:
             ath = ath_info(t, state, today)
             k = fut_klines(t["fut"], "1h", s["new_high_days"] * 24 + s["breakout_lookback_hours"] + 24)
+            if k:
+                # 現價離 30 日最高價還差多少（給每小時狀態看「誰快要創新高」）
+                t["gap30"] = max(r[2] for r in k[-s["new_high_days"] * 24:]) / k[-1][4] - 1
             return t, ath, signal_541(k, cfg)
         except Exception as e:  # noqa: BLE001
             log("541 錯誤", t["symbol"], e)
@@ -523,6 +526,8 @@ def run_541(pool, state, cfg, now, now_ms):
                 f'📊 現況\n・現價：{px(t["price"])}（這波最高 {px(sig["peak"] / m)}）\n'
                 f'・拉升前的底部區間最高到 {px(sig["base_hi"] / m)}\n{facts}'.rstrip() + tail,
                 cfg, urgent=cfg.get("notify", {}).get("urgent_entry_signal", True))
+    near = sorted((t for t, _, _ in results if t.get("gap30") is not None), key=lambda t: t["gap30"])[:3]
+    state["status541"] = {"pool": len(pool), "near": [[t["symbol"], t["gap30"]] for t in near]}
     return results
 
 
@@ -539,6 +544,7 @@ def market_state(alt_median, state, cfg, now_ms):
     # 換新的急跌定義後改用新欄位：舊規則誤判的「急跌中」狀態直接作廢，不會再補發名單
     state.pop("crash", None)
     crash = state.setdefault("crash_v2", {})
+    state["status525"] = {"btc_dd": dd, "alt_median": alt_median}
     alert = None
     if triggered:
         if not crash.get("active"):
@@ -687,14 +693,37 @@ def flush_outbox(state, cfg, now):
     outbox = state.get("outbox", {})
     if prev is None:
         return  # 第一次啟動：從下一個整點開始算
-    start = (local - timedelta(hours=1)).strftime("%H:00")
+    span = f"{(local - timedelta(hours=1)).strftime('%H:00')}–{local.strftime('%H:00')}"
+    status = {"541": status_541(state), "525": status_525(state, cfg)}
+    quiet = []
     for cat in ("541", "525"):
         items = outbox.get(cat) or []
         if not items:
+            quiet.append(cat)
             continue
-        head = f"{CATEGORY[cat]}\n⏰ {start}–{local.strftime('%H:00')} 的異動，共 {len(items)} 則"
+        head = f"{CATEGORY[cat]}\n⏰ {span} 的異動，共 {len(items)} 則\n{status[cat]}"
         tg_send(head + "\n\n" + "\n\n━━━━━━━━━━\n\n".join(items))
+    if quiet:
+        # 沒異動的類別合成一則簡短狀態，讓你知道 bot 還活著
+        parts = [f"⏰ <b>每小時狀態｜{span}</b>"]
+        for cat in quiet:
+            parts.append(f"{CATEGORY[cat]}\n本小時沒有新訊號。\n{status[cat]}")
+        tg_send("\n\n".join(parts))
     state["outbox"] = {}
+
+
+def status_541(state):
+    st = state.get("status541") or {}
+    near = "、".join(f"{sym}（差 {gap*100:.1f}%）" for sym, gap in st.get("near", [])) or "—"
+    return f"觀察池 {st.get('pool', '?')} 個；最接近 30 日新高：{near}"
+
+
+def status_525(state, cfg):
+    st = state.get("status525") or {}
+    crash = state.get("crash_v2") or {}
+    mood = "🚨 急跌模式中" if crash.get("active") else "大盤正常，金鐘罩待命"
+    return (f"{mood}（BTC 比 24 小時高點低 {st.get('btc_dd', 0)*100:.1f}%，"
+            f"山寨 24 小時中位數 {pct(st.get('alt_median', 0))}）")
 
 
 # ---------------------------------------------------------------- digest / dedupe
