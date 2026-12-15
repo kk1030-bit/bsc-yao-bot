@@ -532,15 +532,30 @@ def run_541(pool, state, cfg, now, now_ms):
 
 
 # ---------------------------------------------------------------- 525
-def market_state(alt_median, state, cfg, now_ms):
-    c = cfg["crash_525"]
-    btc = fut_klines("BTCUSDT", "1h", 25)
+def crash_trigger(btc, alt_median, c):
+    """525 的「市場急劇下跌」判斷。btc 是最近 25 根 1 小時 K 線（最後一根可以是還沒收的）。
+    標準案例：2026-12-15 台灣 06:00，BTC 一小時急殺 2.3%、離 24h 高點 -5.6%，這一刻就要觸發（見 tests/）。
+    回傳 (是否觸發, 離 24h 高點跌幅, 2 小時漲跌, 高點那根的索引, 觸發原因)。"""
     peak_i = max(range(len(btc)), key=lambda j: btc[j][2])
     # 看「現在」離 24h 高點多遠，而不是 24h 內曾經跌多深（跌完已經漲回來就不算急跌中）
     dd = 1 - btc[-1][4] / btc[peak_i][2]
-    # 「市場急劇下跌」：BTC 現在比 24h 高點低 5% 以上「而且」一半的山寨 24h 跌超過 5%；或一半的山寨跌超過 10%
-    triggered = (dd >= c["btc_drawdown_trigger"] and alt_median <= c["alt_median_with_btc"]) \
-        or alt_median <= c["alt_median_24h_trigger"]
+    ch2 = btc[-1][4] / btc[-3][4] - 1 if len(btc) >= 3 else 0.0
+    deep = dd >= c["btc_drawdown_trigger"]
+    if deep and alt_median <= c["alt_median_with_btc"]:
+        why = f"BTC 離 24 小時高點 -{dd*100:.1f}%，一半山寨 24 小時跌超過 {abs(alt_median)*100:.1f}%"
+    elif deep and ch2 <= c.get("btc_fast_drop_2h", -0.02) and alt_median < c.get("alt_median_fast", -0.02):
+        why = f"BTC 2 小時內急殺 {ch2*100:.1f}%，離 24 小時高點 -{dd*100:.1f}%，山寨同步下跌"
+    elif alt_median <= c["alt_median_24h_trigger"]:
+        why = f"一半山寨 24 小時跌超過 {abs(alt_median)*100:.1f}%"
+    else:
+        why = ""
+    return bool(why), dd, ch2, peak_i, why
+
+
+def market_state(alt_median, state, cfg, now_ms):
+    c = cfg["crash_525"]
+    btc = fut_klines("BTCUSDT", "1h", 25)
+    triggered, dd, ch2, peak_i, why = crash_trigger(btc, alt_median, c)
     # 換新的急跌定義後改用新欄位：舊規則誤判的「急跌中」狀態直接作廢，不會再補發名單
     state.pop("crash", None)
     crash = state.setdefault("crash_v2", {})
@@ -550,8 +565,9 @@ def market_state(alt_median, state, cfg, now_ms):
         if not crash.get("active"):
             crash.update(active=True, since=now_ms, ref_ms=btc[peak_i][0], id=str(now_ms))
             alert = (f"🚨 <b>大盤急跌警報</b>\n"
-                     f"發生什麼：BTC 現在比 24 小時高點低 {dd*100:.1f}%，山寨幣也普遍在跌"
-                     f"（一半的山寨 24 小時跌超過 {abs(alt_median)*100:.1f}%）。\n"
+                     f"發生什麼：{why}。\n"
+                     f"・BTC 現在比 24 小時高點低 {dd*100:.1f}%（2 小時 {pct(ch2)}）\n"
+                     f"・山寨 24 小時中位數 {pct(alt_median)}\n"
                      "接下來：下面是這一刻的 525 堅挺系名單；之後出現的反彈系會在整點彙整通知。")
         crash["last_trigger"] = now_ms
     elif crash.get("active") and now_ms - crash.get("last_trigger", 0) > c["active_hours"] * HOUR:

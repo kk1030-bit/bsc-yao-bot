@@ -28,6 +28,8 @@
     "btc_drawdown_trigger": 0.05,
     "alt_median_with_btc": -0.05,
     "alt_median_24h_trigger": -0.10,
+    "btc_fast_drop_2h": -0.02,
+    "alt_median_fast": -0.02,
     "active_hours": 12,
     "resilient_max_drop": -0.05,
     "dump_min": 0.20,

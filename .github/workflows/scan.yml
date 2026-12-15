@@ -63,6 +63,7 @@ jobs:
           DIGEST: ${{ inputs.digest_now && '--digest-now' || '' }}
         run: |
           if [ "$EVENT" = push ]; then
+            python tests/test_525.py          # 525 標準案例（12/15 急殺要觸發、12/7 不能誤報），沒過就不換新版
             python bot.py --once --dry-run   # 只檢查新版能不能跑，不發 Telegram，避免重複通知
           else
             python bot.py --loop 120 --max-runtime 19800 $DIGEST   # 5.5 小時
