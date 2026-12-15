@@ -21,7 +21,10 @@
     "pump_min": 0.25,
     "pullback_min": 0.10,
     "pullback_max": 0.45,
-    "min_bonus_score": 0
+    "min_bonus_score": 0,
+    "vol_interval": "15m",
+    "vol_lookback_bars": 20,
+    "vol_mult": 10
   },
 
   "crash_525": {

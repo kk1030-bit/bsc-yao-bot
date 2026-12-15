@@ -97,10 +97,20 @@ def main():
         if sym in caught:
             errors.append(f"反彈系不該抓 {sym}（沒收回或只是跟大盤跌）")
 
+    # 541 量能判斷（突破那根 15 分 K 要 10 倍量）
+    s541 = json.load(open(os.path.join(os.path.dirname(HERE), "config.json")))["signal_541"]
+    print("\n541 量能判斷：")
+    for case in json.load(open(os.path.join(HERE, "fixtures", "volume_541.json")))["cases"]:
+        v = bot.volume_check([tuple(x) for x in case["k15"]], case["breakout_hour_ms"], case["prior_30d_high"], s541)
+        got = bool(v and v["ok"])
+        print(f"  {case['symbol']:8} {v['ratio'] if v else 0:6.1f} 倍 → {'帶量' if got else '假突破'}（應為 {'帶量' if case['expect_real'] else '假突破'}）")
+        if got != case["expect_real"]:
+            errors.append(f"541 量能判斷 {case['symbol']} 判錯")
+
     if errors:
         print("\n❌ " + "\n❌ ".join(errors))
         return 1
-    print("\n✅ 525 標準案例通過：12/15 06:00 會觸發急跌警報、12/7 不會誤報；反彈系抓對幣")
+    print("\n✅ 541 量能判斷正確；525 標準案例通過：12/15 06:00 會觸發急跌警報、12/7 不會誤報；反彈系抓對幣")
     return 0
 
 

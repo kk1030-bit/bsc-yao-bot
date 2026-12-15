@@ -389,6 +389,38 @@ def fut_klines(symbol, interval, limit):
     return [(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4])) for r in rows]
 
 
+def fut_klines_v(symbol, interval, limit):
+    """同 fut_klines，多回傳成交額（USDT）：[openTime, open, high, low, close, quoteVolume]"""
+    rows = http_json(f"{FAPI}/klines?symbol={urllib.parse.quote(symbol)}&interval={interval}&limit={limit}")
+    return [(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[7])) for r in rows]
+
+
+def volume_check(k15, bo_ms, level, s):
+    """541 量能判斷：找出突破那一小時裡，第一根 15 分 K 衝過前 30 日高點（level）的那根，
+    它（或下一根，取大的）的成交額要是前 vol_lookback_bars 根平均的 vol_mult 倍以上，才算帶量突破；否則是假突破。"""
+    n = s.get("vol_lookback_bars", 20)
+    bi = next((i for i, x in enumerate(k15) if bo_ms <= x[0] < bo_ms + HOUR and x[2] > level), None)
+    if bi is None:  # 找不到剛好衝過的那根：改用突破那一小時裡成交最大的一根
+        hour = [i for i, x in enumerate(k15) if bo_ms <= x[0] < bo_ms + HOUR]
+        bi = max(hour, key=lambda i: k15[i][5]) if hour else None
+    if bi is None or bi < n:
+        return None
+    prev = sum(x[5] for x in k15[bi - n:bi]) / n
+    vol = max(k15[bi][5], k15[bi + 1][5] if bi + 1 < len(k15) else 0)
+    ratio = vol / prev if prev > 0 else float("inf")
+    return {"ratio": ratio, "bar_ms": k15[bi][0], "ok": ratio >= s.get("vol_mult", 10)}
+
+
+def volume_text(v, s):
+    if not v:
+        return "❔ 量能：抓不到突破那根 15 分 K，無法判斷是否帶量"
+    if v["ok"]:
+        return (f"✅ <b>帶量突破</b>：突破那根 15 分 K 的成交額是前 {s.get('vol_lookback_bars', 20)} 根平均的 "
+                f"<b>{v['ratio']:.1f} 倍</b>（門檻 {s.get('vol_mult', 10):g} 倍）")
+    return (f"⚠️ <b>假突破警示</b>：突破那根 15 分 K 的成交額只有前 {s.get('vol_lookback_bars', 20)} 根平均的 "
+            f"<b>{v['ratio']:.1f} 倍</b>（不到 {s.get('vol_mult', 10):g} 倍），沒帶量，小心拉高出貨")
+
+
 def alpha_daily(alpha_id):
     rows = http_json(f"{ALPHA_KLINES}?symbol={alpha_id}USDT&interval=1d&limit=1000")["data"]
     return [(int(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4])) for r in rows]
@@ -510,22 +542,53 @@ def run_541(pool, state, cfg, now, now_ms):
         )
         tail = f'\n\n{bonus_txt}\n\n{links(t)}\n合約地址：<code>{t["contract"]}</code>'
         new_bo = should_send(state, "bo:" + ev, now_ms, cfg, hours=cd)
+        new_pb = sig["is_pullback"] and should_send(state, "pb:" + ev, now_ms, cfg, hours=cd)
+        if not (new_bo or new_pb):
+            continue
+        # 15 分 K 量能：同一波突破只算一次，記在狀態檔給後面的進場訊號用
+        vmem = state.setdefault("vol541", {})
+        v = vmem.get(t["symbol"])
+        if not v or abs(v.get("bo_ms", 0) - sig["bo_ms"]) > cd * HOUR:
+            try:
+                k15 = fut_klines_v(t["fut"], s.get("vol_interval", "15m"), (cd + 2) * 4 + s.get("vol_lookback_bars", 20))
+                v = volume_check(k15, sig["bo_ms"], sig["base_hi"], s)
+            except Exception as e:  # noqa: BLE001
+                log("541 量能錯誤", t["symbol"], e)
+                v = None
+            if v:
+                v["bo_ms"] = sig["bo_ms"]
+                vmem[t["symbol"]] = v
+        vol_line = volume_text(v, s)
+        real = bool(v and v["ok"])
         if new_bo and not sig["is_pullback"]:
-            queue(state, "541", 
-                f'🎯 <b>突破提醒：${t["symbol"]}</b>\n'
+            # 突破提醒：即時發，不進整點彙整
+            queue(state, "541",
+                f'🎯 <b>突破提醒：${t["symbol"]}（{"✅ 帶量" if real else "⚠️ 疑似假突破"}）</b>\n'
                 f'發生什麼：這個幣原本在底部盤整，剛剛急拉 {pct(sig["pump"])}，創下 30 天新高。\n'
-                f'怎麼看：<b>先不要追高。</b>541 要等它回落 {cfg["signal_541"]["pullback_min"]*100:.0f}%～'
-                f'{cfg["signal_541"]["pullback_max"]*100:.0f}%，到時我會再發「進場訊號」。\n\n'
-                f'📊 現況\n・現價：{px(t["price"])}（24 小時 {pct(t["chg24"])}）\n{facts}'.rstrip() + tail)
-        if sig["is_pullback"] and should_send(state, "pb:" + ev, now_ms, cfg, hours=cd):
-            queue(state, "541", 
-                f'🔥 <b>進場訊號：${t["symbol"]}</b>\n'
-                f'發生什麼：它先從底部急拉創 30 天新高，現在從高點回落了 {sig["pullback"]*100:.0f}%，'
-                f'正好是 541 說的「底部 → 急拉創新高 → 回調」。\n'
-                f'怎麼看：這是 541 法則的觀察進場點，可以開始研究要不要進。\n\n'
-                f'📊 現況\n・現價：{px(t["price"])}（這波最高 {px(sig["peak"] / m)}）\n'
-                f'・拉升前的底部區間最高到 {px(sig["base_hi"] / m)}\n{facts}'.rstrip() + tail,
-                cfg, urgent=cfg.get("notify", {}).get("urgent_entry_signal", True))
+                f'{vol_line}\n'
+                + (f'怎麼看：<b>先不要追高。</b>541 要等它回落 {s["pullback_min"]*100:.0f}%～{s["pullback_max"]*100:.0f}%，'
+                   '到時我會再發「進場訊號」。\n\n' if real else
+                   '怎麼看：沒帶量的突破容易是假突破，<b>不建議追</b>；之後就算回調，也只會發「假突破提示」。\n\n')
+                + f'📊 現況\n・現價：{px(t["price"])}（24 小時 {pct(t["chg24"])}）\n{facts}'.rstrip() + tail,
+                cfg, urgent=True, cap=False)
+        if new_pb:
+            if real:
+                queue(state, "541",
+                    f'🔥 <b>進場訊號：${t["symbol"]}（帶量突破後回調）</b>\n'
+                    f'發生什麼：它先從底部帶量急拉創 30 天新高，現在從高點回落了 {sig["pullback"]*100:.0f}%，'
+                    f'正好是 541 說的「底部 → 急拉創新高 → 回調」。\n{vol_line}\n'
+                    f'怎麼看：這是 541 法則的觀察進場點，可以開始研究要不要進。\n\n'
+                    f'📊 現況\n・現價：{px(t["price"])}（這波最高 {px(sig["peak"] / m)}）\n'
+                    f'・拉升前的底部區間最高到 {px(sig["base_hi"] / m)}\n{facts}'.rstrip() + tail,
+                    cfg, urgent=cfg.get("notify", {}).get("urgent_entry_signal", True), cap=False)
+            else:
+                queue(state, "541",
+                    f'⚠️ <b>假突破提示：${t["symbol"]}（回調了，但突破沒帶量）</b>\n'
+                    f'發生什麼：它創 30 天新高後回落了 {sig["pullback"]*100:.0f}%，價格到了 541 的進場區，'
+                    f'但當初的突破沒帶量。\n{vol_line}\n'
+                    f'怎麼看：541 視為<b>假突破，不建議進場</b>。\n\n'
+                    f'📊 現況\n・現價：{px(t["price"])}（這波最高 {px(sig["peak"] / m)}）\n{facts}'.rstrip() + tail,
+                    cfg, urgent=True, cap=False)
     near = sorted((t for t, _, _ in results if t.get("gap30") is not None), key=lambda t: t["gap30"])[:3]
     state["status541"] = {"pool": len(pool), "near": [[t["symbol"], t["gap30"]] for t in near]}
     return results
@@ -714,7 +777,7 @@ CATEGORY = {
 }
 
 
-def queue(state, cat, text, cfg=None, urgent=False):
+def queue(state, cat, text, cfg=None, urgent=False, cap=True):
     """一般異動先存起來，整點再一起發（每小時一次，541 / 525 各一則）。
     urgent=True 的（急跌警報、541 進場訊號）立刻發，但每類每小時最多 urgent_max_per_hour 則，超過就併入整點。"""
     if urgent and cfg:
@@ -724,7 +787,7 @@ def queue(state, cat, text, cfg=None, urgent=False):
         if used.get("hour") != hour:
             used.clear()
             used["hour"] = hour
-        if used.get(cat, 0) < limit:
+        if not cap or used.get(cat, 0) < limit:
             used[cat] = used.get(cat, 0) + 1
             tg_send(f"{CATEGORY[cat]}｜⚡ 即時通知\n\n{text}")
             return
@@ -800,7 +863,10 @@ def digest(pool_results, state, cfg, now, force=False):
     for t in rows:
         sig = t.get("sig")
         if sig and sig["is_base"] and sig["is_pump"]:
-            what = f"從高點回落 {sig['pullback']*100:.0f}%，<b>符合進場訊號</b>" if sig["is_pullback"] else f"剛急拉 {pct(sig['pump'])} 創 30 天新高，等回調"
+            v = (state.get("vol541") or {}).get(t["symbol"])
+            tag = "（✅ 帶量）" if v and v.get("ok") else "（⚠️ 沒帶量，疑似假突破）" if v else ""
+            what = (f"從高點回落 {sig['pullback']*100:.0f}%" + ("，<b>符合進場訊號</b>" if v and v.get("ok") else "")
+                    if sig["is_pullback"] else f"剛急拉 {pct(sig['pump'])} 創 30 天新高") + tag
             active.append(f'・<b>{t["symbol"]}</b>：{what}')
         if t.get("score", 0) >= 2:
             top.append(f'{"⭐" * t["score"]} <b>{t["symbol"]}</b>｜FDV {usd(t["fdv"])}｜比最高價低 {t.get("dd", 0)*100:.0f}%')
