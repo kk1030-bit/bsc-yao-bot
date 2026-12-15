@@ -7,7 +7,12 @@
 
 反例（不能觸發）：
   2026-12-07 全天：BTC 先漲約 10% 再回落 5%，但山寨其實在漲，這是之前的誤報。
+
+反彈系標準案例（同一場 12/15 急跌）：
+  要抓到：MANTRA、POWER、SKYAI、PREDICT（急殺比 BTC 兇，4 小時內收回到跌幅 1/4 以內）
+  不能抓：急殺後沒收回的（ZEC、DUSK），只是跟著大盤小跌的（XRP、LTC）
 """
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
@@ -17,6 +22,27 @@ sys.path.insert(0, os.path.dirname(HERE))
 import bot  # noqa: E402
 
 FIXTURE = os.path.join(HERE, "fixtures", "market_2026-11-29_2026-12-15.json")
+REBOUND_FIXTURE = os.path.join(HERE, "fixtures", "rebound_2026-12-15.json")
+
+
+def tw_ms(s):
+    return int((datetime.strptime(s, "%Y-%m-%d %H:%M") - timedelta(hours=8)).replace(tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def rebound_check(c):
+    """模擬 bot 從急跌開始每 10 分鐘掃一次，看哪些幣會被反彈系抓到。"""
+    fx = json.load(open(REBOUND_FIXTURE))
+    since, end = tw_ms(fx["crash_since_tw"]), tw_ms(fx["replay_until_tw"])
+    btc = [tuple(r) for r in fx["btc"]]
+    caught = {}
+    for sym, k in fx["coins"].items():
+        k = [tuple(r) for r in k]
+        for now in range(since, end, 600_000):
+            r = bot.rebound_525([x for x in k if x[0] <= now], c, since, [x for x in btc if x[0] <= now])
+            if r:
+                caught[sym] = r
+                break
+    return fx, caught
 
 
 def replay():
@@ -56,10 +82,25 @@ def main():
     for tw, why in events:
         print(f"  {tw}  {why}")
 
+    c = json.load(open(os.path.join(os.path.dirname(HERE), "config.json")))["crash_525"]
+    fx, caught = rebound_check(c)
+    print("\n反彈系（12/15 急跌）：")
+    for sym in fx["positive"] + fx["negative"]:
+        r = caught.get(sym)
+        mark = "抓到" if r else "沒抓"
+        detail = f"急殺 {r['drop']*100:.1f}%（同期 BTC {r['btc_drop']*100:.1f}%），{r['rec_min']} 分鐘收回" if r else ""
+        print(f"  {'要抓' if sym in fx['positive'] else '不能抓'} {sym:8} → {mark} {detail}")
+    for sym in fx["positive"]:
+        if sym not in caught:
+            errors.append(f"反彈系標準案例 {sym} 沒有抓到")
+    for sym in fx["negative"]:
+        if sym in caught:
+            errors.append(f"反彈系不該抓 {sym}（沒收回或只是跟大盤跌）")
+
     if errors:
         print("\n❌ " + "\n❌ ".join(errors))
         return 1
-    print("\n✅ 525 標準案例通過：12/15 06:00 會觸發，12/7 不會誤報")
+    print("\n✅ 525 標準案例通過：12/15 06:00 會觸發急跌警報、12/7 不會誤報；反彈系抓對幣")
     return 0
 
 

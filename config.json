@@ -32,7 +32,10 @@
     "alt_median_fast": -0.02,
     "active_hours": 12,
     "resilient_max_drop": -0.05,
-    "dump_min": 0.20,
+    "dump_min": 0.08,
+    "rebound_vs_btc": 2.0,
+    "rebound_pre_hours": 6,
+    "rebound_window_before_crash_hours": 2,
     "recover_hours": 4,
     "recover_fraction": 0.25,
     "rebound_requires_market_crash": true

@@ -576,24 +576,38 @@ def market_state(alt_median, state, cfg, now_ms):
     return crash, dd, alert
 
 
-def rebound_525(k5, c):
-    """5m K 線：24h 內暴跌，低點後 4 小時內收復到跌幅的 25% 以內。"""
-    day = 288
-    if len(k5) < day * 2:
+def rebound_525(k5, c, since_ms=None, btc5=None):
+    """反彈系（跟著急跌事件走）：5 分 K。
+    在急跌開始前 2 小時之後的最低點，相對「低點前 6 小時內的高點」跌了 ≥ dump_min，
+    而且低點後 recover_hours 小時內，收盤價收回到跌幅的 recover_fraction 以內（例：跌 12% 拉回到 -3% 以內）。
+    另外跌幅要 ≥ 同一段時間 BTC 跌幅的 rebound_vs_btc 倍：只是跟著大盤一起跌的不算。
+    標準案例：2026-12-15 急跌，MANTRA -13.9% 70 分鐘收回、POWER -16.9% 145 分鐘收回（見 tests/）。"""
+    if len(k5) < 100:
         return None
-    recent = k5[-day:]
-    off = len(k5) - day
-    low_i = off + min(range(len(recent)), key=lambda i: recent[i][3])
+    start = (since_ms if since_ms else k5[-288][0]) - c.get("rebound_window_before_crash_hours", 2) * HOUR
+    idx = [i for i in range(len(k5)) if k5[i][0] >= start]
+    if not idx:
+        return None
+    low_i = min(idx, key=lambda i: k5[i][3])
     low = k5[low_i][3]
-    p0 = max(r[2] for r in k5[max(0, low_i - day):low_i + 1])
+    pre = int(c.get("rebound_pre_hours", 6) * 12)
+    hi_i = max(range(max(0, low_i - pre), low_i + 1), key=lambda i: k5[i][2])
+    p0 = k5[hi_i][2]
     drop = low / p0 - 1
     if drop > -c["dump_min"]:
+        return None
+    btc_drop = 0.0
+    if btc5:
+        seg = [r for r in btc5 if k5[hi_i][0] <= r[0] <= k5[low_i][0]]
+        if seg:
+            btc_drop = min(r[3] for r in seg) / max(r[2] for r in seg) - 1
+    if drop > c.get("rebound_vs_btc", 2.0) * min(btc_drop, 0):
         return None
     target = p0 * (1 + drop * c["recover_fraction"])
     bars = int(c["recover_hours"] * 12)
     for j in range(low_i + 1, min(len(k5), low_i + bars + 1)):
         if k5[j][4] >= target:
-            return {"drop": drop, "p0": p0, "low": low, "low_ms": k5[low_i][0],
+            return {"drop": drop, "p0": p0, "low": low, "low_ms": k5[low_i][0], "btc_drop": btc_drop,
                     "rec_min": (j - low_i) * 5, "rec_px": k5[j][4], "now_dd": k5[-1][4] / p0 - 1}
     return None
 
@@ -648,13 +662,19 @@ def run_525(universe, alt_median, state, cfg, now_ms):
     elif res_text:
         queue(state, "525", res_text)
 
-    # 反彈系：先用 24h 高低點篩出「有可能暴跌過」的幣，再抓 5 分 K 細看，避免一次抓 500 個幣的 K 線
+    # 反彈系：先用 24h 高低點篩出「有可能急殺過」的幣，再抓 5 分 K 細看，避免一次抓 500 個幣的 K 線
     if active or not c["rebound_requires_market_crash"]:
+        since = crash.get("since") if active else None
+        try:
+            btc5 = fut_klines("BTCUSDT", "5m", 600)
+        except Exception as e:  # noqa: BLE001
+            log("BTC 5 分 K 讀取失敗:", e)
+            btc5 = None
         cand = [t for t in universe if t.get("high24") and 1 - t["low24"] / t["high24"] >= c["dump_min"] * 0.9]
 
         def work5(t):
             try:
-                return t, rebound_525(fut_klines(t["fut"], "5m", 600), c)
+                return t, rebound_525(fut_klines(t["fut"], "5m", 600), c, since, btc5)
             except Exception as e:  # noqa: BLE001
                 log("525 錯誤", t["symbol"], e)
                 return t, None
@@ -662,17 +682,29 @@ def run_525(universe, alt_median, state, cfg, now_ms):
         with ThreadPoolExecutor(6) as ex:
             for t, r in ex.map(work5, cand):
                 if r and should_send(state, f'reb:{t["symbol"]}:{r["low_ms"]}', now_ms, cfg):
-                    m = t["mult"]
-                    queue(state, "525",
-                        f'🚀 <b>反彈系：{t["symbol"]} 暴跌後快速拉回</b>\n'
-                        f'發生什麼：它從 {px(r["p0"] / m)} 暴跌到 {px(r["low"] / m)}（{pct(r["drop"])}），'
-                        f'只花 {minutes_txt(r["rec_min"])}就把跌幅收回到只剩 {pct(r["rec_px"] / r["p0"] - 1)}。\n'
-                        f'怎麼看：525 規則是「暴跌後 {c["recover_hours"]:g} 小時內，跌幅要縮小到原本的 '
-                        f'{c["recover_fraction"]*100:.0f}% 以內」（例：跌 40% 要拉回到 -10% 以內；這次門檻是 '
-                        f'{pct(r["drop"] * c["recover_fraction"])}），它做到了，代表有買盤在接。\n\n'
-                        f'📊 現況\n・現在比暴跌前：{pct(r["now_dd"])}\n・24 小時成交：{usd(t["qvol24"])}\n\n'
-                        f'🔗 <a href="https://www.binance.com/zh-TC/futures/{t["fut"]}">幣安合約</a>'
-                    )
+                    # 先存起來，整點合成一份「反彈系名單」（依收回速度排序）
+                    state.setdefault("rebound_rows", []).append({
+                        "sym": t["symbol"], "fut": t["fut"], "drop": r["drop"], "btc": r["btc_drop"],
+                        "min": r["rec_min"], "rec": r["rec_px"] / r["p0"] - 1, "low_ms": r["low_ms"]})
+
+
+def rebound_report(rows, cfg):
+    c = cfg["crash_525"]
+    rows = sorted(rows, key=lambda r: r["min"])
+    tiers = (("⚡ 1 小時內收回", 0, 60), ("🟢 1～2 小時收回", 61, 120), ("🟡 2～4 小時收回", 121, 10**9))
+    parts = [f"🚀 <b>反彈系：急跌中跌得兇、又很快收回（{len(rows)} 個）</b>\n"
+             f"發生什麼：大盤急跌時，這些幣急殺至少 {c['dump_min']*100:.0f}%（而且至少是同期 BTC 跌幅的 "
+             f"{c.get('rebound_vs_btc', 2):g} 倍），卻在 {c['recover_hours']:g} 小時內把跌幅收回到只剩 "
+             f"{c['recover_fraction']*100:.0f}% 以內（例：跌 12% 拉回到 -3% 以內）。\n"
+             "怎麼看：收得越快越強，代表有主力在接，是 525 說的「強莊幣」候選。"]
+    for name, lo, hi in tiers:
+        sel = [r for r in rows if lo <= r["min"] <= hi]
+        if sel:
+            parts.append(name + "\n" + "\n".join(
+                f'・<a href="https://www.binance.com/zh-TC/futures/{r["fut"]}">{r["sym"]}</a> '
+                f'急殺 {pct(r["drop"])}（同期 BTC {pct(r["btc"])}）→ {minutes_txt(r["min"])}收回到 {pct(r["rec"])}'
+                for r in sel[:12]) + (f"\n（另有 {len(sel) - 12} 個沒列出）" if len(sel) > 12 else ""))
+    return "\n\n".join(parts)
 
 
 # ---------------------------------------------------------------- 每小時彙整發送
@@ -709,6 +741,8 @@ def flush_outbox(state, cfg, now):
     outbox = state.get("outbox", {})
     if prev is None:
         return  # 第一次啟動：從下一個整點開始算
+    if state.get("rebound_rows"):
+        outbox.setdefault("525", []).append(rebound_report(state.pop("rebound_rows"), cfg))
     span = f"{(local - timedelta(hours=1)).strftime('%H:00')}–{local.strftime('%H:00')}"
     status = {"541": status_541(state), "525": status_525(state, cfg)}
     quiet = []
